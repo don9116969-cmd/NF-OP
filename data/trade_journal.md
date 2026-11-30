@@ -1,6 +1,6 @@
 # 📈 Live Option Trading Journal & Paper Execution Log
 
-*Last Updated: 2026-11-30 11:07:57 IST*
+*Last Updated: 2026-11-30 11:19:04 IST*
 
 ---
 
@@ -9,6 +9,7 @@
 | Strategy | Side | Strike / Contract | Entry Time | Entry Price | Target Price | Stop Loss | Capital Deployed | Status |
 |:---|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Strategy 2: BankNIFTY 15M Directional Breakout** | `CE` | 67000 | 09:35:29 | ₹316.57 | ₹569.83 | ₹237.43 | ₹9497.10 | `🟢 ACTIVE / IN-PROGRESS` |
+| **Strategy 4: Nifty 1M Pullback Scalper** | `CE` | 25850 | 11:19:03 | ₹114.02 | ₹125.42 | ₹100.91 | ₹7411.30 | `🟢 ACTIVE / IN-PROGRESS` |
 
 ---
 
