@@ -1,6 +1,6 @@
 # 📈 Live Option Trading Journal & Paper Execution Log
 
-*Last Updated: 2026-11-30 11:19:04 IST*
+*Last Updated: 2026-11-30 12:03:08 IST*
 
 ---
 
@@ -9,17 +9,16 @@
 | Strategy | Side | Strike / Contract | Entry Time | Entry Price | Target Price | Stop Loss | Capital Deployed | Status |
 |:---|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Strategy 2: BankNIFTY 15M Directional Breakout** | `CE` | 67000 | 09:35:29 | ₹316.57 | ₹569.83 | ₹237.43 | ₹9497.10 | `🟢 ACTIVE / IN-PROGRESS` |
-| **Strategy 4: Nifty 1M Pullback Scalper** | `CE` | 25850 | 11:19:03 | ₹114.02 | ₹125.42 | ₹100.91 | ₹7411.30 | `🟢 ACTIVE / IN-PROGRESS` |
 
 ---
 
 ## 📊 Live Paper Trading Performance Summary
 
 - **Starting Portfolio Capital**: INR 38,000.00
-- **Total Executed Trades**: 61
-- **Win Rate**: 55.7% (34 Wins / 27 Losses)
-- **Net Realized PnL**: **INR +40,297.52**
-- **Current Account Balance**: **INR +78,297.52** (+106.0% Return)
+- **Total Executed Trades**: 62
+- **Win Rate**: 56.5% (35 Wins / 27 Losses)
+- **Net Realized PnL**: **INR +40,931.45**
+- **Current Account Balance**: **INR +78,931.45** (+107.7% Return)
 
 ---
 
@@ -27,7 +26,7 @@
 
 | Strategy | Closed trades | Net paper P&L | Trades with paired quotes | Net at sampled quotes |
 |---|---:|---:|---:|---:|
-| Strategy 4: Nifty 1M Pullback Scalper | 10 | INR +3,823.97 | 10 | INR +6,168.99 |
+| Strategy 4: Nifty 1M Pullback Scalper | 11 | INR +4,457.90 | 11 | INR +6,658.30 |
 
 ## 📜 Complete Historical Trade Ledger
 
@@ -94,4 +93,5 @@
 | 2026-11-27 | Strategy 4: Nifty 1M Pullback Scalper | PE | NIFTY01DEC2625750PE | 10:05:33 | 10:09:02 | ₹127.43 | ₹112.22 | ₹8282.95 | **-₹1053.59** | SL Hit (-11%) | Real Option Tick |
 | 2026-11-30 | Strategy 4: Nifty 1M Pullback Scalper | CE | NIFTY01DEC2625800CE | 10:22:31 | 10:32:27 | ₹126.48 | ₹138.43 | ₹8221.20 | **+₹708.57** | Target Hit (+10%) | Real Option Tick |
 | 2026-11-30 | Strategy 4: Nifty 1M Pullback Scalper | CE | NIFTY01DEC2625850CE | 10:47:32 | 11:07:39 | ₹107.08 | ₹117.20 | ₹6960.20 | **+₹592.84** | Target Hit (+10%) | Real Option Tick |
+| 2026-11-30 | Strategy 4: Nifty 1M Pullback Scalper | CE | NIFTY01DEC2625850CE | 11:19:03 | 12:02:51 | ₹114.02 | ₹124.79 | ₹7411.30 | **+₹633.93** | Target Hit (+10%) | Real Option Tick |
 
