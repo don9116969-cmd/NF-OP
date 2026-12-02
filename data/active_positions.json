@@ -27,34 +27,6 @@
     "strategy_name": "Strategy 2: BankNIFTY 15M Directional Breakout",
     "high_p": 345.4,
     "low_p": 297.95,
-    "last_option_bar": "2026-12-02T12:15:00"
-  },
-  "s4": {
-    "signal_time": "2026-12-02T12:16:00",
-    "entry_time": "2026-12-02T12:17:39.981668",
-    "spot_entry": 25546.0,
-    "strike": 25450,
-    "opt_type": "PE",
-    "symbol": "NIFTY08DEC2625450PE",
-    "entry_p": 144.82,
-    "cost": 9413.3,
-    "target_p": 159.3,
-    "sl_p": 128.17,
-    "contract": {
-      "token": "42734",
-      "symbol": "NIFTY08DEC2625450PE"
-    },
-    "high_p": 144.82,
-    "low_p": 144.82,
-    "data_feed": "Real Option Tick",
-    "entry_alert_accepted": true,
-    "entry_depth": {
-      "observed_at": "2026-12-02T12:17:41.122468",
-      "side": "ask",
-      "quotes": {
-        "42734": 146.8
-      }
-    },
-    "strategy_name": "Strategy 4: Nifty 1M Pullback Scalper"
+    "last_option_bar": "2026-12-02T12:36:00"
   }
 }
