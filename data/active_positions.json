@@ -1,4 +1,31 @@
 {
+  "s2": {
+    "signal_time": "2026-12-02T10:05:00",
+    "entry_time": "2026-12-02T10:07:12.084369",
+    "spot_entry": 63543.8,
+    "contract": {
+      "token": "59894",
+      "symbol": "BANKNIFTY29DEC2660900PE"
+    },
+    "opt_type": "PE",
+    "strike": 60900,
+    "symbol": "BANKNIFTY29DEC2660900PE",
+    "entry_p": 308.28,
+    "cost": 9248.4,
+    "target_p": 554.9,
+    "sl_p": 231.21,
+    "trailed": false,
+    "data_feed": "Angel One Real Traded LTP (BANKNIFTY29DEC2660900PE)",
+    "entry_alert_accepted": true,
+    "entry_depth": {
+      "observed_at": "2026-12-02T10:07:13.217334",
+      "side": "ask",
+      "quotes": {
+        "59894": 307.7
+      }
+    },
+    "strategy_name": "Strategy 2: BankNIFTY 15M Directional Breakout"
+  },
   "s4": {
     "signal_time": "2026-12-02T09:42:00",
     "entry_time": "2026-12-02T09:44:07.329927",
@@ -14,8 +41,8 @@
       "token": "42742",
       "symbol": "NIFTY08DEC2625500PE"
     },
-    "high_p": 137.99,
-    "low_p": 137.99,
+    "high_p": 147.8,
+    "low_p": 129.4,
     "data_feed": "Real Option Tick",
     "entry_alert_accepted": true,
     "entry_depth": {
