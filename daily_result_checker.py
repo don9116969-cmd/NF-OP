@@ -222,6 +222,12 @@ def evaluate_strategy_1(df_full: pd.DataFrame, target_date: datetime.date, api: 
         strike = initial_strike
         df_opt, sym, feed_label = get_candle_feed(api, target_date, strike, opt_type, "NIFTY", day_bars)
 
+    if df_opt.empty:
+        info["status"] = "NO_OPTION_DATA"
+        info["trade_occurred"] = False
+        info["reason"] = "Could not fetch option candle data or find affordable strike within budget."
+        return info
+
     sub_opt = df_opt[df_opt.index >= entry_ts]
     if sub_opt.empty:
         info["status"] = "NO_OPTION_DATA"
@@ -384,6 +390,12 @@ def evaluate_strategy_2(df_banknifty: pd.DataFrame, target_date: datetime.date, 
     else:
         strike = initial_strike
         df_opt, sym, feed_label = get_candle_feed(api, target_date, strike, opt_type, "BANKNIFTY", day_bars)
+
+    if df_opt.empty:
+        info["status"] = "NO_OPTION_DATA"
+        info["trade_occurred"] = False
+        info["reason"] = "Could not fetch option candle data or find affordable strike within budget."
+        return info
 
     sub_opt = df_opt[df_opt.index >= entry_ts]
     if sub_opt.empty:
@@ -615,6 +627,7 @@ def run():
     parser.add_argument("--date", type=str, default=None, help="Date to check (YYYY-MM-DD).")
     parser.add_argument("--telegram", action="store_true", default=True, help="Sync and push complete daily result summary to Telegram (default: True).")
     parser.add_argument("--no-telegram", action="store_true", help="Disable Telegram push.")
+    parser.add_argument("--force-catchup", action="store_true", help="Allow offline auto-catchup even if remote cloud/main sync failed.")
     args = parser.parse_args()
 
     from src.utils.journal_manager import (
@@ -625,7 +638,7 @@ def run():
     from src.utils.git_sync import git_sync_push, git_sync_pull
 
     # 1. First ensure local state is synchronized with remote live trader commits
-    git_sync_pull()
+    synced = git_sync_pull()
 
     api = get_smart_api()
     if api:
@@ -652,7 +665,10 @@ def run():
     else:
         target_date = df_all["timestamp"].dt.date.max()
         prior_date = target_date - datetime.timedelta(days=1)
-        auto_catchup_missing_trading_days(api, df_all, df_bn, up_to_date=prior_date)
+        if synced or args.force_catchup or os.getenv("GITHUB_ACTIONS"):
+            auto_catchup_missing_trading_days(api, df_all, df_bn, up_to_date=prior_date)
+        else:
+            print("[WARN] Remote cloud/main sync failed. Skipping offline auto-catchup to protect live cloud journal.")
 
     from src.utils.market_calendar import is_trading_day, get_nse_holiday_name
     if not is_trading_day(target_date):
@@ -672,40 +688,42 @@ def run():
             today_live_trades = []
 
     def get_strategy_evaluation(strat_key, strat_full_name, eval_func, df_candles):
-        # 1. Check if this strategy has an ACTIVE live open position in active_positions.json
+        # 1. Check if this strategy has an ACTIVE live open position in active_positions.json for target_date
         from src.utils.journal_manager import load_active_positions
         active_pos = load_active_positions()
         short_k = strat_key.lower().replace("strategy ", "s").strip()
         if short_k in active_pos and active_pos[short_k]:
             pos = active_pos[short_k]
-            e_t = str(pos.get("entry_time", ""))
-            if "T" in e_t:
-                e_t = e_t.split("T")[-1].split(".")[0]
-            tgt_val = pos.get("target_p", 0.0)
-            sl_val = pos.get("stop_p", pos.get("sl_p", 0.0))
-            return {
-                "trade_occurred": True,
-                "status": "TRADE_IN_PROGRESS",
-                "is_open": True,
-                "strategy": strat_full_name,
-                "num_trades_day": 1,
-                "entry_time": e_t,
-                "exit_time": "OPEN (In-Flight)",
-                "strike": pos.get("strike", ""),
-                "opt_type": pos.get("opt_type", "CE"),
-                "symbol": pos.get("symbol", f"{pos.get('strike')}{pos.get('opt_type')}"),
-                "entry_p": pos.get("entry_p", 0.0),
-                "exit_p": pos.get("entry_p", 0.0),
-                "target_p": tgt_val,
-                "sl_p": sl_val,
-                "cost": pos.get("cost", 0.0),
-                "gross_pnl": 0.0,
-                "charges": 0.0,
-                "net_pnl": 0.0,
-                "exit_reason": "IN PROGRESS (Live Market)",
-                "data_feed": pos.get("data_feed", "Angel One Real Traded LTP"),
-                "reason": f"Active position open in live market | Target: {tgt_val} | SL: {sl_val}"
-            }
+            pos_date = str(pos.get("entry_time", ""))[:10]
+            if pos_date == str(target_date):
+                e_t = str(pos.get("entry_time", ""))
+                if "T" in e_t:
+                    e_t = e_t.split("T")[-1].split(".")[0]
+                tgt_val = pos.get("target_p", 0.0)
+                sl_val = pos.get("stop_p", pos.get("sl_p", 0.0))
+                return {
+                    "trade_occurred": True,
+                    "status": "TRADE_IN_PROGRESS",
+                    "is_open": True,
+                    "strategy": strat_full_name,
+                    "num_trades_day": 1,
+                    "entry_time": e_t,
+                    "exit_time": "OPEN (In-Flight)",
+                    "strike": pos.get("strike", ""),
+                    "opt_type": pos.get("opt_type", "CE"),
+                    "symbol": pos.get("symbol", f"{pos.get('strike')}{pos.get('opt_type')}"),
+                    "entry_p": pos.get("entry_p", 0.0),
+                    "exit_p": pos.get("entry_p", 0.0),
+                    "target_p": tgt_val,
+                    "sl_p": sl_val,
+                    "cost": pos.get("cost", 0.0),
+                    "gross_pnl": 0.0,
+                    "charges": 0.0,
+                    "net_pnl": 0.0,
+                    "exit_reason": "IN PROGRESS (Live Market)",
+                    "data_feed": pos.get("data_feed", "Angel One Real Traded LTP"),
+                    "reason": f"Active position open in live market | Target: {tgt_val} | SL: {sl_val}"
+                }
 
         # 2. Check if actual live trades occurred today for this strategy
         strat_trades = [t for t in today_live_trades if strat_full_name.lower() in str(t.get("strategy", "")).lower() or strat_key.lower() == str(t.get("strategy", "")).lower()]

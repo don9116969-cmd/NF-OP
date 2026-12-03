@@ -416,7 +416,7 @@ def select_dynamic_affordable_strike(
     lot_size = config.BANKNIFTY_LOT_SIZE if underlying == "BANKNIFTY" else config.LOT_SIZE
     step = config.BANKNIFTY_STRIKE_STEP if underlying == "BANKNIFTY" else config.STRIKE_STEP
     init_offset = config.S2_OTM_OFFSET if underlying == "BANKNIFTY" else 0
-    max_offset = 3500 if underlying == "BANKNIFTY" else 600
+    max_offset = 7000 if underlying == "BANKNIFTY" else 600
     atm = int(round(spot / float(step)) * step)
 
     offsets = list(range(init_offset, max_offset + step, step))

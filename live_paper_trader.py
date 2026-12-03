@@ -1321,6 +1321,11 @@ class LiveTriPaperTrader:
 
         ist_now = get_ist_now()
         today_date = ist_now.date()
+        try:
+            from src.utils.git_sync import git_sync_pull
+            git_sync_pull()
+        except Exception:
+            pass
         self.init_today_state(today_date)
 
         send_telegram_alert(
