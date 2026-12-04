@@ -1,1 +1,30 @@
-{}
+{
+  "s4": {
+    "signal_time": "2026-12-04T09:21:00",
+    "entry_time": "2026-12-04T09:23:33.002612",
+    "spot_entry": 25575.4,
+    "strike": 25550,
+    "opt_type": "PE",
+    "symbol": "NIFTY08DEC2625550PE",
+    "entry_p": 139.23,
+    "cost": 9049.95,
+    "target_p": 153.15,
+    "sl_p": 123.22,
+    "contract": {
+      "token": "42744",
+      "symbol": "NIFTY08DEC2625550PE"
+    },
+    "high_p": 139.23,
+    "low_p": 139.23,
+    "data_feed": "BSM Fallback",
+    "entry_alert_accepted": true,
+    "entry_depth": {
+      "observed_at": "2026-12-04T09:23:34.280932",
+      "side": "ask",
+      "quotes": {
+        "42744": 134.45
+      }
+    },
+    "strategy_name": "Strategy 4: Nifty 1M Pullback Scalper"
+  }
+}
