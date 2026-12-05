@@ -9,6 +9,8 @@ import time
 LIVE_STATE_FILES = [
     "data/trade_journal.csv",
     "data/trade_journal.md",
+    "data/futures_journal.csv",
+    "data/futures_state.json",
     "data/active_positions.json",
     "data/sent_alerts.json",
     "data/audited_days.json",
@@ -44,6 +46,7 @@ def git_sync_push(commit_msg: str, max_retries: int = 2) -> bool:
         files_to_add = LIVE_STATE_FILES + [
             "data/nifty_1min_real.csv",
             "data/banknifty_1min_real.csv",
+            "data/nifty_fut_1min_real.csv",
         ]
         existing_files = [f for f in files_to_add if os.path.exists(f)]
         if not existing_files:
@@ -202,10 +205,18 @@ def git_sync_pull() -> bool:
                     f"(behind by {behind}). Syncing authoritative live journal files from {remote_ref}..."
                 )
                 if behind > 0:
-                    existing_state_files = [f for f in LIVE_STATE_FILES if os.path.exists(f)]
-                    if existing_state_files:
+                    ls_res = subprocess.run(
+                        ["git", "ls-tree", "-r", "--name-only", remote_ref, "--", "data/"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=10,
+                    )
+                    remote_data_files = set(ls_res.stdout.splitlines()) if ls_res.returncode == 0 else set()
+                    files_to_pull = [f for f in LIVE_STATE_FILES if f in remote_data_files or os.path.exists(f)]
+                    if files_to_pull:
                         subprocess.run(
-                            ["git", "checkout", remote_ref, "--"] + existing_state_files,
+                            ["git", "checkout", remote_ref, "--"] + files_to_pull,
                             check=False,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,

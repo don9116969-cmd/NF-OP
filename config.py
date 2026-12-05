@@ -1,10 +1,13 @@
 """
-Configuration module for Nifty & BankNifty Option Buying Portfolio Engine.
-Quad-Strategy Core Production Architecture:
+Configuration module for Nifty & BankNifty Options + Nifty Futures Portfolio Engine.
+Architecture:
+Options Core (INR 38,000 pool, 3 slots <= INR 9,500/trade):
 1. Strategy 1: Nifty 15M Directional Breakout (Trend Aligned ATM, SL -14%, TP +60%)
 2. Strategy 2: BankNIFTY 15M Directional Breakout (Trend Aligned 100-pt OTM, SL -25%, TP +80%)
-3. Strategy 3: Nifty Decoupled Asymmetric Strangle (DAS) (Std < 25, Vel >= 40, Win +60%, Lose -10%)
-4. Strategy 4: Nifty 1M Pullback Option Scalper (Behavioral Mirror, Target +10%, SL -11.5%, 1-Loss Kill Switch)
+3. Strategy 3: Nifty 1M Pullback Option Scalper (Paper Only - Target +10%, SL -11.5%, 1-Loss Kill Switch)
+
+Futures Core (Dedicated INR 3,50,000 pool, Overnight ON):
+F1. Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI 50/50, Opposite-Cross Reversal)
 """
 from dataclasses import dataclass, field
 from typing import List
@@ -18,10 +21,10 @@ class TradingConfig:
     STRIKE_STEP: int = 50  # Nifty strike intervals
     BANKNIFTY_STRIKE_STEP: int = 100  # BankNifty strike intervals
     
-    # Capital and risk controls
-    INITIAL_CAPITAL: float = 38000.0  # Four independent 9,500 premium budgets
-    MAX_CAPITAL_PER_TRADE: float = 9500.0  # Safe cap per trade to preserve buffer
-    MAX_CONCURRENT_POSITIONS: int = 4  # Maximum concurrent active positions
+    # Capital and risk controls (Options Core)
+    INITIAL_CAPITAL: float = 38000.0  # Options portfolio starting capital (shared historical baseline)
+    MAX_CAPITAL_PER_TRADE: float = 9500.0  # Safe cap per option trade to preserve buffer
+    MAX_CONCURRENT_POSITIONS: int = 3  # Maximum concurrent active option positions (S1, S2, S3)
     DYNAMIC_STRIKE_ENABLED: bool = True  # Dynamically pick cheaper OTM strike if premium exceeds budget
     DYNAMIC_MIN_PREMIUM: float = 25.0  # Ensure candidate strike has sufficient delta & liquidity
     
@@ -74,46 +77,55 @@ class TradingConfig:
     S2_ENTRY_CUTOFF: str = "13:00"  # Avoid low-conviction afternoon chop
     S2_MAX_BUDGET: float = 9500.0
 
-    # STRATEGY 3: NIFTY DECOUPLED ASYMMETRIC STRANGLE (DAS)
+    # STRATEGY 3: NIFTY 1M PULLBACK OPTION SCALPER (PAPER TRADE ONLY; FORMERLY STRATEGY 4)
     S3_ENABLED: bool = True
-    DAS_VOL_WINDOW: int = 20  # 20-min rolling window for std
-    DAS_STD_THRESH: float = 25.0  # Rolling standard deviation compression (< 25.0)
-    DAS_VEL_THRESH: float = 40.0  # Kinetic expansion velocity (>= 40.0 pts in 5 mins)
-    DAS_MIN_LEG_PREMIUM: float = 35.0  # Min premium per leg for DAS strike selection
-    DAS_MAX_LEG_PREMIUM: float = 68.0  # Max premium per leg for DAS strike selection
-    DAS_WIN_TARGET_PCT: float = 0.60  # +60% target on surging winning leg
-    DAS_LOSE_STOP_PCT: float = 0.10  # -10% tight stop loss on decaying losing leg
-    DAS_COMBINED_STOP_PCT: float = 0.25  # Combined basket stop loss
-    DAS_MAX_HOLD_MINS: int = 30  # 30-minute maximum holding cutoff
-    DAS_COOLDOWN_BARS: int = 15  # 15-minute cooldown between entries
-    DAS_TRADE_START: str = "09:30"
-    DAS_TRADE_END: str = "14:00"
-    DAS_MAX_BUDGET: float = 9500.0
+    S3_PAPER_ONLY: bool = True
+    S3_FAST_EMA: int = 9
+    S3_SLOW_EMA: int = 21
+    S3_TREND_EMA: int = 50
+    S3_TARGET_PCT: float = 0.10  # +10% target on ATM option premium
+    S3_SL_PCT: float = 0.115     # -11.5% stop loss on ATM option premium
+    S3_MAX_WINS: int = 4         # Max 4 wins per day
+    S3_MAX_LOSSES: int = 1       # Single-loss kill switch: 1 loss terminates trading for the day
+    S3_START_TIME: str = "09:20" # Avoid opening 09:15 wicks
+    S3_ENTRY_CUTOFF: str = "14:30" # Avoid late-day decay
+    S3_COOLDOWN_MINS: int = 10   # 10-minute cooldown between trades
+    S3_SKIP_TUESDAY: bool = False # False = All days active, True = Skip Tuesday expiry
+    S3_MAX_BUDGET: float = 9500.0
 
-    # STRATEGY 4: NIFTY 1M PULLBACK OPTION SCALPER (BEHAVIORAL MIRROR)
-    S4_ENABLED: bool = True
-    S4_FAST_EMA: int = 9
-    S4_SLOW_EMA: int = 21
-    S4_TREND_EMA: int = 50
-    S4_TARGET_PCT: float = 0.10  # +10% target on ATM option premium
-    S4_SL_PCT: float = 0.115     # -11.5% stop loss on ATM option premium
-    S4_MAX_WINS: int = 4         # Max 4 wins per day
-    S4_MAX_LOSSES: int = 1       # Single-loss kill switch: 1 loss terminates trading for the day
-    S4_START_TIME: str = "09:20" # Avoid opening 09:15 wicks
-    S4_ENTRY_CUTOFF: str = "14:30" # Avoid late-day decay
-    S4_COOLDOWN_MINS: int = 10   # 10-minute cooldown between trades
-    S4_SKIP_TUESDAY: bool = False # False = All days active, True = Skip Tuesday expiry
-    S4_MAX_BUDGET: float = 9500.0
+    # =========================================================================
+    # FUTURES TREND ENGINE (DEDICATED CAPITAL POOL & OVERNIGHT PERSISTENCE)
+    # =========================================================================
+    F1_ENABLED: bool = True
+    F1_PAPER_ONLY: bool = True
+    F1_STRATEGY_NAME: str = "Futures F1: Nifty 15M SMA 10/30 Trend"
+    FUTURES_INITIAL_CAPITAL: float = 350000.0  # Recommended 1-lot pool (margin + drawdown cushion)
+    FUTURES_MARGIN_PER_LOT: float = 165000.0   # Approximate NSE span + exposure margin per lot
+    FUTURES_LOTS: int = 1
+    FUTURES_SLIPPAGE_PTS: float = 1.0          # 1.0 index point slippage per side
+    F1_TIMEFRAME_MINS: int = 15
+    F1_FAST_SMA: int = 10
+    F1_SLOW_SMA: int = 30
+    F1_ATR_LEN: int = 14
+    F1_ATR_SL_MULT: float = 2.0                # SL = signal close +/- 2.0 * ATR(14)
+    F1_RSI_LEN: int = 14
+    F1_RSI_BULL: float = 50.0                  # Long filter: RSI > 50
+    F1_RSI_BEAR: float = 50.0                  # Short filter: RSI < 50
+    F1_OVERNIGHT: bool = True                  # Hold multi-day overnight swings
+    F1_EXIT_MODE: str = "reversal"             # Exit on SL hit or opposite SMA 10/30 crossover
+    F1_ROLLOVER_TIME: str = "15:00"            # Expiry-day rollover window (while CI loop active)
 
     # Risk Controls
-    MAX_DAILY_LOSS: float = 2500.0  # Max account daily loss limit
-    MAX_TRADES_PER_DAY: int = 4  # Max trades across portfolio per day
+    MAX_DAILY_LOSS: float = 2500.0  # Max option account daily loss limit
+    MAX_TRADES_PER_DAY: int = 4  # Max trades across option portfolio per day
 
     ACTIVE_STRATEGIES: List[str] = field(default_factory=lambda: [
         "Strategy 1: Nifty 15M Directional Breakout",
         "Strategy 2: BankNIFTY 15M Directional Breakout",
-        "Strategy 3: Nifty Decoupled Asymmetric Strangle (DAS)",
-        "Strategy 4: Nifty 1M Pullback Scalper"
+        "Strategy 3: Nifty 1M Pullback Scalper",
+    ])
+    FUTURES_STRATEGIES: List[str] = field(default_factory=lambda: [
+        "Futures F1: Nifty 15M SMA 10/30 Trend",
     ])
 
 config = TradingConfig()
@@ -134,3 +146,17 @@ def option_charges(buy_value, sell_value, trade_date, legs=1):
     gst = (brokerage + exchange + sebi) * config.GST_PCT
     return round(brokerage + exchange + sebi + gst + sell_value * stt_rate
                  + buy_value * config.STAMP_DUTY_PCT_BUY, 2)
+
+
+def futures_charges(buy_value, sell_value, trade_date, lots=1):
+    """Estimated round-trip NSE F&O statutory charges & brokerage for NIFTY Futures, in rupees."""
+    date_key = str(trade_date)[:10]
+    stt_rate = 0.0002 if date_key >= "2024-10-01" else 0.000125
+    turnover = float(buy_value) + float(sell_value)
+    brokerage = 2 * lots * config.BROKERAGE_PER_ORDER
+    exchange = turnover * 0.000019
+    sebi = turnover * config.SEBI_CHARGES_PCT
+    gst = (brokerage + exchange + sebi) * config.GST_PCT
+    stt = float(sell_value) * stt_rate
+    stamp = float(buy_value) * 0.00002
+    return round(brokerage + exchange + sebi + gst + stt + stamp, 2)

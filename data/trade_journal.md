@@ -1,34 +1,46 @@
-# 📈 Live Option Trading Journal & Paper Execution Log
+# 📈 Live Options + Futures Trading Journal & Paper Execution Log
 
-*Last Updated: 2026-12-04 10:10:58 IST*
+*Last Updated: 2026-12-04 22:26:48 IST*
 
 ---
 
 ## 🟢 Live Active Open Positions (In-Flight)
 
 > ℹ️ **No active open positions currently in-flight.**  
-> *Capital deployed: ₹0.00 | Bot is actively scanning 1-minute market candles for breakout triggers.*  
+> *Bot is actively scanning 1-minute Options & 15-minute NIFTY Futures candles.*
 
 ---
 
-## 📊 Live Paper Trading Performance Summary
+## 📊 Options Core Performance Summary (S1, S2, S3 Paper-Only)
 
-- **Starting Portfolio Capital**: INR 38,000.00
-- **Total Executed Trades**: 75
+- **Starting Options Pool**: INR 38,000.00
+- **Total Executed Option Trades**: 75
 - **Win Rate**: 52.0% (39 Wins / 36 Losses)
-- **Net Realized PnL**: **INR +35,391.63**
-- **Current Account Balance**: **INR +73,391.63** (+93.1% Return)
+- **Net Realized Options PnL**: **INR +35,391.63**
+- **Current Options Balance**: **INR +73,391.63** (+93.1% Return)
 
 ---
 
-## Forward paper results by strategy
+## ⚡ Futures F1: Nifty 15M SMA 10/30 Trend (Dedicated ₹3,50,000 Pool · Overnight ON)
+
+- **Starting Futures Pool**: INR 350,000.00 (1 Lot Margin ~INR 165,000)
+- **Total Closed Futures Trades**: 0
+- **Win Rate**: 0.0% (0 Wins / 0 Losses)
+- **Net Realized Futures PnL**: **INR +0.00**
+- **Current Futures Balance**: **INR +350,000.00** (+0.0% Return)
+
+*No closed Futures trades logged yet (watching 15m SMA 10/30 crossover with RSI 50 filter).*
+
+---
+
+## Forward paper results by strategy (Options)
 
 | Strategy | Closed trades | Net paper P&L | Trades with paired quotes | Net at sampled quotes |
 |---|---:|---:|---:|---:|
 | Strategy 2: BankNIFTY 15M Directional Breakout | 5 | INR -2,891.79 | 4 | INR -5,059.45 |
 | Strategy 4: Nifty 1M Pullback Scalper | 19 | INR +1,809.87 | 19 | INR +5,423.72 |
 
-## 📜 Complete Historical Trade Ledger
+## 📜 Complete Historical Option Trade Ledger
 
 | Date | Strategy | Leg | Strike | Entry | Exit | Entry P | Exit P | Capital | Net PnL | Exit Reason | Data Feed |
 |:---|:---|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---|:---|

@@ -9,10 +9,15 @@ import re
 import json
 import urllib.request
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from dotenv import load_dotenv
 
 load_dotenv()
+
+
+def _get_ist_now() -> datetime:
+    """Returns current IST datetime as timezone-naive."""
+    return (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).replace(tzinfo=None)
 
 def get_telegram_token() -> str:
     return os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -41,14 +46,16 @@ def normalize_date_str(d) -> str:
     return d_str[:10]
 
 def normalize_strategy_code(strategy: str) -> str:
-    """Normalizes any strategy name variant to a short canonical code (S1..S4)."""
+    """Normalizes any strategy name variant to a short canonical code (S1..S3, F1)."""
     s = str(strategy).lower()
-    if "strategy 4" in s or "s4" in s or "scalp" in s or "pullback" in s or "1m" in s:
-        return "S4"
+    if "futures" in s or "f1" in s or "sma 10/30" in s:
+        return "F1"
+    if "das" in s or "strangle" in s:
+        return "DAS"
+    if "strategy 3" in s or "s3" in s or "strategy 4" in s or "s4" in s or "scalp" in s or "pullback" in s or "1m" in s:
+        return "S3"
     if "strategy 2" in s or "s2" in s or "bank" in s:
         return "S2"
-    if "strategy 3" in s or "s3" in s or "das" in s or "strangle" in s:
-        return "S3"
     if "strategy 1" in s or "s1" in s or ("nifty" in s and "directional" in s):
         return "S1"
     return re.sub(r'[^A-Z0-9]', '', str(strategy).upper())[:4]
@@ -276,7 +283,7 @@ def send_trade_entry_alert(
 ) -> bool:
     """Formats and sends an instant Trade Entry alert with deduplication protection."""
     if not time_str:
-        time_str = datetime.now().strftime("%I:%M:%S %p")
+        time_str = _get_ist_now().strftime("%I:%M:%S %p")
     norm_date = normalize_date_str(date_str)
     s_code = normalize_strategy_code(strategy)
 
@@ -320,11 +327,11 @@ def send_trade_entry_alert(
             f"⏰ *Time:* {time_str} | Spot: `{spot:.2f}`\n"
             f"📊 *Strategy:* `{strategy}`\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"{emoji} *{leg_type} Option Leg:* BUY 1 Lot ({qty} Qty)\n"
+            f"{emoji} *{leg_type} Option Leg:* BUY 1 Lot ({qty} Qty){' (Paper Only)' if 'Pullback' in strategy else ''}\n"
             f"   • `{sym_val}` @ *₹{p_val:.2f}*\n"
-            f"   • Profit Target (+{int(win_target_pct*100)}%): *₹{tgt_val:.2f}*\n"
-            f"   • Stop Loss (-{int(lose_stop_pct*100)}%): *₹{sl_val:.2f}*\n"
-            f"   • Time Stop: {max_hold_mins} Mins\n"
+            f"   • Profit Target (+{win_target_pct*100:.0f}%): *₹{tgt_val:.2f}*\n"
+            f"   • Stop Loss (-{lose_stop_pct*100:.1f}%): *₹{sl_val:.2f}*\n"
+            f"   • Time Stop: EOD {config.SQUARE_OFF_TIME} IST\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"💰 *Capital Used:* *₹{cost_val:,.2f}* (<= ₹{config.MAX_CAPITAL_PER_TRADE:,.0f} budget)\n"
         )
@@ -382,7 +389,7 @@ def send_trade_exit_alert(
 ) -> bool:
     """Formats and sends an instant Trade Exit alert with canonical duplicate prevention."""
     if not time_str:
-        time_str = datetime.now().strftime("%I:%M:%S %p")
+        time_str = _get_ist_now().strftime("%I:%M:%S %p")
     norm_date = normalize_date_str(date_str)
     s_code = normalize_strategy_code(strategy)
 
@@ -429,6 +436,102 @@ def send_trade_exit_alert(
 
     return send_telegram_alert(msg, alert_key=alert_key, force=force)
 
+def send_futures_entry_alert(
+    strategy: str,
+    symbol: str,
+    direction: str,
+    entry_p: float,
+    sl_p: float,
+    rsi_val: float = 50.0,
+    atr_val: float = 0.0,
+    lots: int = 1,
+    qty: int = 65,
+    margin_cost: float = 165000.0,
+    pool_capital: float = 350000.0,
+    time_str: str = "",
+    date_str: str = "",
+    alert_key: str = None,
+    force: bool = False,
+) -> bool:
+    """Formats and sends an instant NIFTY Futures F1 entry alert."""
+    if not time_str:
+        time_str = _get_ist_now().strftime("%H:%M:%S")
+    norm_date = normalize_date_str(date_str)
+    dir_u = str(direction).upper()
+    emoji = "🟢" if dir_u == "LONG" else "🔴"
+    action_lbl = "BUY" if dir_u == "LONG" else "SELL"
+
+    msg = (
+        f"⚡ *FUTURES ENTRY TRIGGERED (PAPER)*\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"⏰ *Time:* `{norm_date} {time_str}` IST\n"
+        f"📊 *Strategy:* `{strategy}`\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"{emoji} *{dir_u} NIFTY FUT ({action_lbl}):* {lots} Lot ({qty * lots} Qty)\n"
+        f"   • Contract: `{symbol}` @ *₹{entry_p:,.2f}*\n"
+        f"   • Stop Loss ({config.F1_ATR_SL_MULT:.1f}x ATR): *₹{sl_p:,.2f}*\n"
+        f"   • Exit Mode: Opposite SMA 10/30 Reversal (🌙 Overnight ON)\n"
+        f"   • Signals: 15m SMA 10/30 Cross | RSI `{rsi_val:.1f}` | ATR `{atr_val:.1f}`\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"💰 *Est. Margin:* *₹{margin_cost:,.0f}* (Pool: ₹{pool_capital:,.0f})\n"
+    )
+    if not alert_key:
+        t_part = extract_time_hhmm(time_str)
+        alert_key = f"FUTENTRY:{norm_date}:F1:{dir_u}:{normalize_contract_key(strike=symbol)}:{t_part}"
+    return send_telegram_alert(msg, alert_key=alert_key, force=force)
+
+
+def send_futures_exit_alert(
+    strategy: str,
+    symbol: str,
+    direction: str,
+    entry_p: float,
+    exit_p: float,
+    exit_reason: str,
+    gross_pnl: float,
+    charges: float,
+    net_pnl: float,
+    entry_date: str = "",
+    entry_time: str = "",
+    exit_date: str = "",
+    time_str: str = "",
+    alert_key: str = None,
+    force: bool = False,
+) -> bool:
+    """Formats and sends an instant NIFTY Futures F1 exit alert."""
+    if not time_str:
+        time_str = _get_ist_now().strftime("%H:%M:%S")
+    norm_exit_date = normalize_date_str(exit_date)
+    norm_entry_date = normalize_date_str(entry_date or norm_exit_date)
+    dir_u = str(direction).upper()
+    pts = (exit_p - entry_p) if dir_u == "LONG" else (entry_p - exit_p)
+    p_emoji = "🎯" if net_pnl > 0 else "🛑"
+    g_str = f"+₹{gross_pnl:,.2f}" if gross_pnl >= 0 else f"-₹{abs(gross_pnl):,.2f}"
+    n_str = f"+₹{net_pnl:,.2f}" if net_pnl >= 0 else f"-₹{abs(net_pnl):,.2f}"
+    pts_str = f"{pts:+.2f} pts"
+
+    msg = (
+        f"{p_emoji} *FUTURES EXIT NOTIFICATION*\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"⏰ *Exit Time:* `{norm_exit_date} {time_str}` IST\n"
+        f"📊 *Strategy:* `{strategy}`\n"
+        f"📌 *Exit Reason:* `{exit_reason}`\n"
+        f"ℹ️ *Trade:* `{dir_u} {symbol}` ({pts_str})\n"
+        f"   • Entry: ₹{entry_p:,.2f} (`{norm_entry_date} {entry_time}`)\n"
+        f"   • Exit: ₹{exit_p:,.2f}\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"💵 *Gross PnL:* {g_str}\n"
+        f"📉 *Futures Charges & STT:* ₹{charges:.2f}\n"
+        f"💎 *NET REALIZED PnL:* *{n_str}*\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+    )
+    if not alert_key:
+        t_part = extract_time_hhmm(time_str)
+        e_part = extract_time_hhmm(entry_time)
+        alert_key = f"FUTEXIT:{norm_exit_date}:F1:{dir_u}:{e_part}:{t_part}"
+    return send_telegram_alert(msg, alert_key=alert_key, force=force)
+
+
 def send_daily_summary_alert(
     date_str: str,
     trades_count: int,
@@ -436,24 +539,43 @@ def send_daily_summary_alert(
     total_pnl: float,
     current_balance: float,
     alert_key: str = None,
-    force: bool = False
+    force: bool = False,
+    futures_trades_count: int = 0,
+    futures_daily_pnl: float = 0.0,
+    futures_total_pnl: float = 0.0,
+    futures_balance: float = None,
+    futures_open_note: str = "",
 ) -> bool:
-    """Formats and sends an EOD portfolio report with deduplication protection."""
+    """Formats and sends an EOD portfolio report with separate Options and Futures totals."""
     norm_date = normalize_date_str(date_str)
     d_str = f"+₹{daily_pnl:,.2f}" if daily_pnl >= 0 else f"-₹{abs(daily_pnl):,.2f}"
     c_str = f"+₹{total_pnl:,.2f}" if total_pnl >= 0 else f"-₹{abs(total_pnl):,.2f}"
+
+    fut_section = ""
+    if futures_balance is not None or futures_open_note or futures_trades_count > 0:
+        fd_str = f"+₹{futures_daily_pnl:,.2f}" if futures_daily_pnl >= 0 else f"-₹{abs(futures_daily_pnl):,.2f}"
+        fc_str = f"+₹{futures_total_pnl:,.2f}" if futures_total_pnl >= 0 else f"-₹{abs(futures_total_pnl):,.2f}"
+        f_bal_val = futures_balance if futures_balance is not None else (config.FUTURES_INITIAL_CAPITAL + futures_total_pnl)
+        open_line = f"🌙 *Overnight Position:* {futures_open_note}\n" if futures_open_note else "⚪ *Overnight Position:* Flat (Waiting for 15m SMA 10/30 cross)\n"
+        fut_section = (
+            f"⚡ *Futures F1 (₹{config.FUTURES_INITIAL_CAPITAL:,.0f} Pool):*\n"
+            f"   • Closed Today: {futures_trades_count} | Net: *{fd_str}*\n"
+            f"   • Cumulative PnL: *{fc_str}* | Bal: *₹{f_bal_val:,.2f}*\n"
+            f"   {open_line}"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        )
 
     msg = (
         f"📈 *DAILY PORTFOLIO SUMMARY*\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"📅 *Date:* {date_str}\n"
-        f"🔢 *Trades Taken Today:* {trades_count}\n"
-        f"💵 *Today's Net PnL:* *{d_str}*\n"
+        f"🔢 *Option Trades Today:* {trades_count}\n"
+        f"💵 *Options Day Net PnL:* *{d_str}*\n"
+        f"💎 *Options Cumulative PnL:* *{c_str}*\n"
+        f"💼 *Options Account Balance:* *₹{current_balance:,.2f}*\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"💎 *Total Cumulative PnL:* *{c_str}*\n"
-        f"💼 *Current Account Balance:* *₹{current_balance:,.2f}*\n"
-        f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"🤖 *Nifty Option Bot Status:* Sleeping until next market session.\n"
+        f"{fut_section}"
+        f"🤖 *Trading Bot Status:* EOD Complete · Resuming next market session.\n"
     )
     if not alert_key:
         alert_key = f"SUMMARY:{norm_date}"

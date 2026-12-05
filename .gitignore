@@ -22,6 +22,9 @@ data/banknifty_options_cache/
 data/raw_historical/
 data/backup_real_aug_oct/
 data/angel_scrip_master.json
+data/*.pkl
+data/backtest_trade_logs/*.pkl
+data/backtest_trade_logs/*.csv
 *.log
 logs/
 scratch/

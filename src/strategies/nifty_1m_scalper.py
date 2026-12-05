@@ -1,9 +1,9 @@
 """
-Strategy 4: Nifty 1M Pullback Option Scalper (Behavioral Mirror of FirstOne.xlsx).
+Strategy 3: Nifty 1M Pullback Option Scalper (Paper Trade Only; formerly Strategy 4).
 Execution Architecture:
 - Timeframe: 1-Minute Nifty 50 Spot Candles
 - Indicators: VWAP, EMA 9, EMA 21, EMA 50
-- Morning Bias (09:20–09:30 AM):
+- Morning Bias (09:20-09:30 AM):
     * Spot > VWAP and EMA 9 > EMA 21 -> CALL Only (+1)
     * Spot < VWAP and EMA 9 < EMA 21 -> PUT Only (-1)
 - Entry Trigger (Pullback Continuation Bounce):
@@ -46,9 +46,9 @@ def compute_indicators(df_candles: pd.DataFrame) -> pd.DataFrame:
     hlc3 = (df["high"] + df["low"] + df["close"]) / 3.0
     df["hlc3"] = hlc3
     df["vwap"] = df.groupby("date")["hlc3"].transform(lambda s: s.cumsum() / np.arange(1, len(s) + 1))
-    df["ema_9"] = df["close"].ewm(span=config.S4_FAST_EMA, adjust=False).mean()
-    df["ema_21"] = df["close"].ewm(span=config.S4_SLOW_EMA, adjust=False).mean()
-    df["ema_50"] = df["close"].ewm(span=config.S4_TREND_EMA, adjust=False).mean()
+    df["ema_9"] = df["close"].ewm(span=config.S3_FAST_EMA, adjust=False).mean()
+    df["ema_21"] = df["close"].ewm(span=config.S3_SLOW_EMA, adjust=False).mean()
+    df["ema_50"] = df["close"].ewm(span=config.S3_TREND_EMA, adjust=False).mean()
     return df
 
 def determine_morning_bias(day_bars: pd.DataFrame) -> int:
@@ -94,16 +94,16 @@ def check_pullback_trigger(row: pd.Series, prev_row: pd.Series, bias: int) -> bo
 
     return False
 
-def evaluate_strategy_4(df_full: pd.DataFrame, target_date: datetime.date, api = None) -> dict:
+def evaluate_strategy_3(df_full: pd.DataFrame, target_date: datetime.date, api = None) -> dict:
     """
-    Evaluates Strategy 4 for a single day.
+    Evaluates Strategy 3 (Nifty 1M Pullback Option Scalper - Paper Trade Only) for a single day.
     Returns full day trade statistics matching the daily result checker format.
     """
-    if config.S4_SKIP_TUESDAY and target_date.weekday() == 1:
+    if config.S3_SKIP_TUESDAY and target_date.weekday() == 1:
         return {
             "status": "SKIPPED_EXPIRY",
             "trade_occurred": False,
-            "reason": "Tuesday Expiry Day skipped as per S4_SKIP_TUESDAY rule."
+            "reason": "Tuesday Expiry Day skipped as per S3_SKIP_TUESDAY rule."
         }
 
     # Ensure indicators are computed
@@ -120,8 +120,8 @@ def evaluate_strategy_4(df_full: pd.DataFrame, target_date: datetime.date, api =
     bias = determine_morning_bias(day_bars)
     bias_str = "CALL (BUY CE)" if bias == 1 else ("PUT (BUY PE)" if bias == -1 else "NEUTRAL")
 
-    start_h, start_m = map(int, config.S4_START_TIME.split(":"))
-    cutoff_h, cutoff_m = map(int, config.S4_ENTRY_CUTOFF.split(":"))
+    start_h, start_m = map(int, config.S3_START_TIME.split(":"))
+    cutoff_h, cutoff_m = map(int, config.S3_ENTRY_CUTOFF.split(":"))
 
     eligible_bars = day_bars[
         (day_bars["timestamp"].dt.time >= datetime.time(start_h, start_m)) &
@@ -141,9 +141,9 @@ def evaluate_strategy_4(df_full: pd.DataFrame, target_date: datetime.date, api =
     for idx in range(1, len(eligible_bars)):
         if idx < next_eligible_idx:
             continue
-        if wins_count >= config.S4_MAX_WINS:
+        if wins_count >= config.S3_MAX_WINS:
             break
-        if losses_count >= config.S4_MAX_LOSSES:
+        if losses_count >= config.S3_MAX_LOSSES:
             # Single-loss kill switch activated!
             break
 
@@ -170,7 +170,7 @@ def evaluate_strategy_4(df_full: pd.DataFrame, target_date: datetime.date, api =
         # Dynamic strike selection for real ATM/OTM option contract
         if config.DYNAMIC_STRIKE_ENABLED:
             strike, df_opt, sym, feed_label, _, _ = select_dynamic_affordable_strike(
-                api, target_date, entry_spot, opt_type, "NIFTY", day_bars, entry_ts=entry_ts, max_budget=config.S4_MAX_BUDGET
+                api, target_date, entry_spot, opt_type, "NIFTY", day_bars, entry_ts=entry_ts, max_budget=config.S3_MAX_BUDGET
             )
         else:
             strike = initial_strike
@@ -182,11 +182,11 @@ def evaluate_strategy_4(df_full: pd.DataFrame, target_date: datetime.date, api =
 
         entry_p = round(float(sub_opt.iloc[0]["close"]) * (1.0 + config.SLIPPAGE_PCT), 2)
         cost = round(entry_p * lot_size, 2)
-        if cost > config.S4_MAX_BUDGET:
+        if cost > config.S3_MAX_BUDGET:
             continue
 
-        tgt_p = round(entry_p * (1.0 + config.S4_TARGET_PCT), 2)
-        sl_p = round(entry_p * (1.0 - config.S4_SL_PCT), 2)
+        tgt_p = round(entry_p * (1.0 + config.S3_TARGET_PCT), 2)
+        sl_p = round(entry_p * (1.0 - config.S3_SL_PCT), 2)
 
         exit_p = entry_p
         exit_ts = sub_opt.index[-1]
@@ -201,13 +201,13 @@ def evaluate_strategy_4(df_full: pd.DataFrame, target_date: datetime.date, api =
             if float(o_row["low"]) <= sl_p:
                 exit_p = round(sl_p * (1.0 - config.SLIPPAGE_PCT), 2)
                 exit_ts = o_ts
-                exit_reason = f"SL Hit (-{int(config.S4_SL_PCT * 100)}%)"
+                exit_reason = f"SL Hit (-{config.S3_SL_PCT * 100:.1f}%)"
                 hit_exit = True
                 break
             elif float(o_row["high"]) >= tgt_p:
                 exit_p = round(tgt_p * (1.0 - config.SLIPPAGE_PCT), 2)
                 exit_ts = o_ts
-                exit_reason = f"Target Hit (+{int(config.S4_TARGET_PCT * 100)}%)"
+                exit_reason = f"Target Hit (+{int(config.S3_TARGET_PCT * 100)}%)"
                 hit_exit = True
                 break
             elif o_ts.time() >= datetime.time(15, 15):
@@ -240,7 +240,7 @@ def evaluate_strategy_4(df_full: pd.DataFrame, target_date: datetime.date, api =
 
         trade_info = {
             "trade_id": len(daily_trades) + 1,
-            "strategy": "Strategy 4: Nifty 1M Pullback Scalper",
+            "strategy": "Strategy 3: Nifty 1M Pullback Scalper",
             "symbol": sym,
             "entry_time": entry_ts.strftime("%H:%M:%S") if hasattr(entry_ts, "strftime") else str(entry_ts),
             "exit_time": exit_ts.strftime("%H:%M:%S") if hasattr(exit_ts, "strftime") else str(exit_ts),
@@ -261,13 +261,13 @@ def evaluate_strategy_4(df_full: pd.DataFrame, target_date: datetime.date, api =
         daily_trades.append(trade_info)
 
         # Apply 10-minute cooldown
-        next_eligible_idx = idx + bars_held + config.S4_COOLDOWN_MINS
+        next_eligible_idx = idx + bars_held + config.S3_COOLDOWN_MINS
 
     if not daily_trades:
         return {
             "status": "NO_SETUP",
             "trade_occurred": False,
-            "strategy": "Strategy 4: Nifty 1M Pullback Scalper",
+            "strategy": "Strategy 3: Nifty 1M Pullback Scalper",
             "reason": f"No pullback bounce triggered today under {bias_str} morning bias."
         }
 
@@ -278,7 +278,7 @@ def evaluate_strategy_4(df_full: pd.DataFrame, target_date: datetime.date, api =
     return {
         "status": "TRADE_EXECUTED",
         "trade_occurred": True,
-        "strategy": "Strategy 4: Nifty 1M Pullback Scalper",
+        "strategy": "Strategy 3: Nifty 1M Pullback Scalper",
         "num_trades_day": len(daily_trades),
         "entry_time": daily_trades[0]["entry_time"],
         "exit_time": daily_trades[-1]["exit_time"],
@@ -294,4 +294,8 @@ def evaluate_strategy_4(df_full: pd.DataFrame, target_date: datetime.date, api =
         "data_feed": daily_trades[0]["data_feed"],
         "all_trades": daily_trades
     }
+
+
+# Backwards-compatible alias
+evaluate_strategy_4 = evaluate_strategy_3
 

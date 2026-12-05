@@ -1,69 +1,51 @@
-# 🚀 Multi-Index Quad-Strategy Option Trading Bot (Nifty 50 & BankNIFTY)
+# 🚀 Multi-Index Options (S1–S3) & NIFTY Futures (F1) Trading Bot
 
-Production-grade algorithmic options paper-trading and live execution system for Indian Stock Exchanges (NSE). Built for high-Sharpe option buying with strict institutional risk controls, real-time Angel One SmartAPI integration, automated GitHub Actions scheduling, and instant Telegram execution alerts.
+Production algorithmic paper-trading and execution system for NSE derivatives. Built for SmartAPI real-time feeds, automated GitHub Actions scheduling, deterministic Telegram notifications, and strict Options vs Futures capital isolation.
 
 ---
 
-## 📊 Quad-Strategy Production Architecture
+## 📊 Production Portfolio Architecture
 
-The portfolio operates across **four uncorrelated, mathematically vetted quantitative strategies**, designed to harvest alpha in trending, range-bound, and high-velocity market regimes while enforcing strict capital preservation.
+The system operates across **two isolated capital pools**:
 
 ```
-                          ┌──────────────────────────────────────────────┐
-                          │    QUAD-STRATEGY QUANTITATIVE PORTFOLIO      │
-                          │        (INR 9,500 Capital Cap/Trade)        │
-                          └──────────────────────┬───────────────────────┘
-                                                 │
-            ┌───────────────────┬────────────────┴──────────────────┬───────────────────┐
-            │                   │                                   │                   │
-            ▼                   ▼                                   ▼                   ▼
-    ┌───────────────┐   ┌───────────────┐                   ┌───────────────┐   ┌───────────────┐
-    │  STRATEGY 1   │   │  STRATEGY 2   │                   │  STRATEGY 3   │   │  STRATEGY 4   │
-    │  Nifty 15M    │   │ BankNifty 15M │                   │  Nifty DAS    │   │   Nifty 1M    │
-    │  Directional  │   │  Directional  │                   │ Decoupled     │   │   Pullback    │
-    │   Breakout    │   │   Breakout    │                   │   Strangle    │   │    Scalper    │
-    └───────┬───────┘   └───────┬───────┘                   └───────┬───────┘   └───────┬───────┘
-            │                   │                                   │                   │
-     ATM Call / Put      100-pt OTM Call/Put                 CE + PE Strangle    ATM Call / Put
-     SL: -16.0%          SL: -25.0%                          SL: -10.0% / leg    SL: -11.5%
-     TP: +60.0%          TP: +80.0%                          TP: +60.0% / leg    TP: +10.0%
-     Cutoff: 13:00 IST   Cutoff: 13:00 IST                   Vol Compression     Single-Loss Stop
+   ┌──────────────────────────────────────────┐        ┌──────────────────────────────────────────┐
+   │      OPTIONS CORE (INR 38,000 Pool)      │        │    FUTURES TREND F1 (INR 3,50,000 Pool)  │
+   │        (<= INR 9,500 Cap / Trade)        │        │          (1 Lot NIFTY FUT · ON)          │
+   └───────────┬───────────────┬──────────────┘        └────────────────────┬─────────────────────┘
+               │               │                                            │
+       ┌───────┴───┐   ┌───────┴───┐   ┌───────────┐                        ▼
+       │ STRATEGY 1│   │ STRATEGY 2│   │STRATEGY 3 │                ┌───────────────┐
+       │ Nifty 15M │   │BankNifty15│   │ Nifty 1M  │                │  FUTURES F1   │
+       │ Breakout  │   │ Breakout  │   │  Scalper  │                │ Nifty 15M SMA │
+       └─────┬─────┘   └─────┬─────┘   │(PaperOnly)│                │ 10/30 + ATR   │
+             │               │         └─────┬─────┘                └───────┬───────┘
+       ATM Call/Put    OTM Call/Put          │                              │
+       SL: -14.0%      SL: -25.0%      ATM Call/Put                 LONG / SHORT FUT
+       TP: +60.0%      TP: +80.0%      SL: -11.5% / TP: +10%        2.0x ATR SL · Reversal
+       Cutoff 13:00    Cutoff 13:00    Single-Loss Kill Switch      Overnight: ON
 ```
 
-### 1. Strategy 1: Nifty 15M Directional Breakout
+### 1. Strategy 1: Nifty 15M Directional Breakout *(Options Pool)*
 * **Underlying**: Nifty 50 Index (`99926000`)
-* **Timeframe**: 15-Minute Opening Range (09:15–09:30 AM IST) with 1-minute execution resolution.
-* **Filter Rules**: Opening box range must be $\le 0.30\%$ of spot to filter out volatile chop.
-* **Trigger**: Directional breakout past opening high/low with 20-period EMA trend confirmation.
-* **Strike Selection**: Nearest weekly ATM strike (budget $\le$ ₹9,500).
-* **Risk Management**: Stop Loss **-16.0%**, Profit Target **+60.0%**, Cutoff 13:00 IST.
+* **Timeframe**: 15-Minute Opening Range (`09:15–09:30` IST) with 1-minute execution.
+* **Filter Rules**: Box range $\le 0.30\%$ of spot + 20-EMA confirmation.
+* **Risk Management**: Stop Loss **-14.0%**, Profit Target **+60.0%**, Cutoff `13:00` IST.
 
-### 2. Strategy 2: BankNIFTY 15M Directional Breakout
+### 2. Strategy 2: BankNIFTY 15M Directional Breakout *(Options Pool)*
 * **Underlying**: BankNIFTY Index (`99926009`)
-* **Timeframe**: 15-Minute Opening Range with 1-minute execution resolution.
-* **Filter Rules**: Buffer threshold +40 points beyond high/low with 20-period EMA confirmation.
-* **Strike Selection**: Dynamic 100–300 pt OTM strike selected strictly within ₹9,500 budget.
-* **Risk Management**: Stop Loss **-25.0%**, Profit Target **+80.0%**, Cutoff 13:00 IST.
+* **Filter Rules**: +40-pt breakout buffer + 20-EMA confirmation; Dynamic 100-pt+ OTM strike $\le$ ₹9,500.
+* **Risk Management**: Stop Loss **-25.0%**, Profit Target **+80.0%**, +50% → +10% floor lock, Cutoff `13:00` IST.
 
-### 3. Strategy 3: Nifty Decoupled Asymmetric Strangle (DAS)
-* **Underlying**: Nifty 50 Index Options (Simultaneous CE + PE Buying)
-* **Regime**: Exploits volatility compression bursts (standard deviation $< 25$) followed by kinetic expansion (velocity $\ge 40$).
-* **Strike Selection**: Delta-neutral 200-point wide OTM wings (Budget $\le$ ₹9,500 combined).
-* **Decoupled Exit Rules**: Each option leg is tracked and managed independently:
-  * Winning Leg: Profit Target **+60.0%**
-  * Losing Leg: Hard Stop Loss **-10.0%**
-  * Maximum Hold Time: 25 minutes.
+### 3. Strategy 3: Nifty 1M Pullback Option Scalper *(Paper Trade Only · Options Pool)*
+* **Underlying**: Nifty 50 Index Options (1-Minute Candles, formerly Strategy 4)
+* **Morning Bias**: `09:20–09:30` IST via VWAP + EMA 9/21 alignment; pullback entry on EMA 21.
+* **Risk Management**: Profit Target **+10.0%**, Stop Loss **-11.5%**, Single-Loss Kill Switch, max 4 wins/day.
 
-### 4. Strategy 4: Nifty 1M Pullback Option Scalper
-* **Underlying**: Nifty 50 Index Options (1-Minute Candles)
-* **Morning Directional Bias**: Established at 09:20–09:30 AM IST via VWAP and EMA 9/21 alignment.
-* **Entry Trigger**: Pullback bounce into the 21-period EMA with confirmation close above EMA 9.
-* **Strike Selection**: Dynamic nearest weekly ATM strike (budget $\le$ ₹9,500).
-* **Execution & Kill Switch**:
-  * Profit Target: **+10.0%** on option premium
-  * Stop Loss: **-11.5%** on option premium
-  * **Single-Loss Kill Switch**: Exactly 1 loss terminates S4 trading for the remainder of the session.
-  * Maximum 4 wins per day with a 10-minute cooldown between trades.
+### F1. Futures F1: Nifty 15M SMA 10/30 Trend *(Dedicated ₹3,50,000 Pool · Overnight ON)*
+* **Contract**: Active front-month `NFO FUTIDX NIFTY` (auto-resolved from Angel One Scrip Master + auto-rollover on expiry day).
+* **Signal**: Completed 15-Minute bar `SMA(10)` crosses `SMA(30)` with Wilder `RSI(14) > 50` (LONG) / `< 50` (SHORT).
+* **Exit Rules**: **2.0× Wilder ATR(14)** Stop Loss (monitored on `1m` bars with `09:15` gap-open protection) or **Opposite Crossover Reversal**. Never force-closes at `15:05`/`15:15` EOD.
 
 ---
 
@@ -121,7 +103,7 @@ You can message your Telegram bot at any time:
 ```powershell
 python live_paper_trader.py --strategy all
 ```
-*Options for `--strategy`: `all`, `s1`, `s2`, `s3`, `s4`.*
+*Options for `--strategy`: `all`, `options`, `futures`, `s1`, `s2`, `s3`, `f1`.*
 
 ### 2. Run Quad-Strategy Offline Replay
 ```powershell
@@ -133,7 +115,7 @@ python live_paper_trader.py --replay
 ```powershell
 python daily_result_checker.py --date 2026-11-04
 ```
-*Evaluates all 4 strategies, reconciles any unrecorded trades, updates `trade_journal.md`, and prints the portfolio ledger table.*
+*Evaluates active Options (`S1–S3`) and Futures (`F1`), reconciles unrecorded trades, updates `trade_journal.md`, and prints both portfolio summaries.*
 
 ### 4. Run Interactive Telegram Controller Bot
 ```powershell
@@ -158,9 +140,12 @@ NF-OP/
 ├── data/
 │   ├── nifty_1min_real.csv       # Continuous 1-minute real Nifty spot candles (auto-synced)
 │   ├── banknifty_1min_real.csv   # Continuous 1-minute real BankNifty spot candles (auto-synced)
-│   ├── trade_journal.csv         # Canonical chronological trade ledger (all 4 strategies)
+│   ├── nifty_fut_1min_real.csv   # Active front-month 1m NIFTY Futures candles (auto-synced)
+│   ├── trade_journal.csv         # Canonical Options trade ledger (S1, S2, S3 Paper-Only)
+│   ├── futures_journal.csv       # Canonical Futures F1 trade ledger (Overnight ON)
+│   ├── futures_state.json        # Futures F1 bar cursor & active contract metadata
 │   ├── trade_journal.md          # Formatted live Markdown performance journal
-│   ├── active_positions.json     # Real-time state persistence for crash resilience
+│   ├── active_positions.json     # Real-time state persistence (intraday Options + overnight Futures)
 │   ├── sent_alerts.json          # Deterministic deduplication record for Telegram
 │   ├── audited_days.json         # Reconciled daily audit records
 │   ├── live_paper_trades.csv     # Paper execution transaction history log
@@ -171,9 +156,9 @@ NF-OP/
 │   ├── data/
 │   │   ├── angel_connector.py    # Angel One SmartAPI connector & session manager
 │   │   └── real_option_feed.py   # Angel One SmartAPI live candle and LTP fetcher
-│   ├── decoupled_strangle/
-│   │   ├── das_engine.py         # Strategy 3: Decoupled Asymmetric Strangle engine
-│   │   └── das_signals.py        # Volatility compression & expansion signal detector
+│   ├── decoupled_strangle/       # (Archived) Legacy DAS Strangle module (inactive)
+│   │   ├── das_engine.py
+│   │   └── das_signals.py
 │   ├── features/
 │   │   ├── greeks.py             # Black-Scholes pricing & calendar DTE calculator
 │   │   └── indicators.py         # ATR, EMA, Supertrend, and technical indicators
@@ -181,13 +166,14 @@ NF-OP/
 │   │   ├── notifier.py           # Telegram notification formatters and deduplication
 │   │   └── telegram_interactive_bot.py # Interactive /status, /today, /pnl listener
 │   ├── strategies/
-│   │   └── nifty_1m_scalper.py   # Strategy 4: Nifty 1M Pullback Scalper implementation
+│   │   ├── nifty_1m_scalper.py   # Strategy 3: Nifty 1M Pullback Scalper (Paper Only)
+│   │   └── nifty_futures_trend.py # Futures F1: Nifty 15M SMA 10/30 Trend engine
 │   └── utils/
 │       ├── git_sync.py           # Git synchronization and commit utility
 │       ├── journal_manager.py    # Automated trade ledger and Markdown journal writer
 │       └── market_calendar.py    # NSE official holiday schedule & verification
 ├── tools/
-│   ├── backtest_portfolio.py     # Unified Quad-Strategy Portfolio Backtester
+│   ├── backtest_portfolio.py     # Historical Portfolio Backtester
 │   ├── plot_equity.py            # Equity Curves & Drawdown Visualization Generator
 │   └── README.md                 # Guide to running backtests and generating charts
 ├── config.py                     # Centralized configuration dataclass & risk rules

@@ -31,6 +31,49 @@ TRADE_JOURNAL_MD = os.path.join(DATA_DIR, "trade_journal.md")
 ACTIVE_POSITIONS_JSON = os.path.join(DATA_DIR, "active_positions.json")
 AUDITED_DAYS_JSON = os.path.join(DATA_DIR, "audited_days.json")
 LEDGER_CSV = os.path.join(DATA_DIR, "paper_trading_ledger.csv")
+DEFAULT_FUTURES_JOURNAL_CSV = os.path.join(DATA_DIR, "futures_journal.csv")
+DEFAULT_FUTURES_STATE_JSON = os.path.join(DATA_DIR, "futures_state.json")
+FUTURES_JOURNAL_CSV = DEFAULT_FUTURES_JOURNAL_CSV
+FUTURES_STATE_JSON = DEFAULT_FUTURES_STATE_JSON
+
+
+def _get_ist_now() -> datetime.datetime:
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=5, minutes=30)).replace(tzinfo=None)
+
+
+def get_futures_journal_path() -> str:
+    if FUTURES_JOURNAL_CSV != DEFAULT_FUTURES_JOURNAL_CSV:
+        return FUTURES_JOURNAL_CSV
+    return os.path.join(DATA_DIR, "futures_journal.csv")
+
+
+def get_futures_state_path() -> str:
+    if FUTURES_STATE_JSON != DEFAULT_FUTURES_STATE_JSON:
+        return FUTURES_STATE_JSON
+    return os.path.join(DATA_DIR, "futures_state.json")
+
+
+def load_futures_state() -> Dict[str, Any]:
+    """Loads persistent cursor and active contract metadata for Futures F1."""
+    path = get_futures_state_path()
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+    return {}
+
+
+def save_futures_state(state: Dict[str, Any]):
+    """Atomically persists Futures F1 cursor and contract tracking state."""
+    path = get_futures_state_path()
+    os.makedirs(os.path.dirname(path) or DATA_DIR, exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2, default=str)
+    os.replace(path + ".tmp", path)
 
 def load_audited_days() -> List[str]:
     """Loads list of audited trading dates (YYYY-MM-DD)."""
@@ -98,7 +141,8 @@ def save_active_positions(positions: Dict[str, Any]):
             if "c_opt" in c and isinstance(c["c_opt"], dict):
                 c["c_opt"] = {k1: str(v1) for k1, v1 in c["c_opt"].items() if k1 in ["token", "symbol", "expiry"]}
             if "contract" in c and isinstance(c["contract"], dict):
-                c["contract"] = {k1: str(v1) for k1, v1 in c["contract"].items() if k1 in ["token", "symbol"]}
+                keep_keys = ["token", "symbol", "expiry", "expiry_date", "exch_seg", "lotsize"]
+                c["contract"] = {k1: str(v1) for k1, v1 in c["contract"].items() if k1 in keep_keys}
             clean_pos[k] = c
     with open(ACTIVE_POSITIONS_JSON, "w", encoding="utf-8") as f:
         json.dump(clean_pos, f, indent=2, default=str)
@@ -152,13 +196,13 @@ def log_trade_to_journal(target_date, strategy_name: str, trade_res: Dict[str, A
             (df_j["strategy"] == strategy_name)
         ]
         if not sub.empty:
-            # Single-trade per day strategies (Strategies 1, 2, 3, 6, 7, 8)
-            single_strats = ["Strategy 1", "Strategy 2", "Strategy 6", "Strategy 7", "Strategy 8"]
+            # Single-trade per day strategies (Strategies 1 & 2, plus archived DAS)
+            single_strats = ["Strategy 1", "Strategy 2", "Decoupled Asymmetric Strangle"]
             if any(s in strategy_name for s in single_strats):
                 # Already logged today!
                 return
-            # Multi-trade strategies (Strategy 4 & 5): deduplicate exact match, <=2m entry clock drift,
-            # or overlapping [entry, exit] windows (a single strategy cannot hold concurrent overlapping positions).
+            # Multi-trade strategies (Strategy 3 Pullback Scalper & legacy Strategy 4):
+            # deduplicate exact match, <=2m entry clock drift, or overlapping [entry, exit] windows.
             new_e_sec = _parse_hms_seconds(entry_t)
             new_x_sec = _parse_hms_seconds(exit_t)
             for _, exist_row in sub.iterrows():
@@ -223,62 +267,131 @@ def log_trade_to_journal(target_date, strategy_name: str, trade_res: Dict[str, A
 
     refresh_markdown_journal()
 
+
+def log_futures_trade_to_journal(trade_res: Dict[str, Any]):
+    """
+    Appends a closed Futures F1 trade to data/futures_journal.csv without duplicates,
+    preserving separate Futures capital metrics and refreshing trade_journal.md.
+    """
+    fut_csv = get_futures_journal_path()
+    os.makedirs(os.path.dirname(fut_csv) or DATA_DIR, exist_ok=True)
+    df_f = pd.DataFrame()
+    if os.path.exists(fut_csv):
+        try:
+            df_f = pd.read_csv(fut_csv)
+        except Exception as exc:
+            raise ValueError("Cannot read existing futures journal") from exc
+
+    exit_date = str(trade_res.get("exit_date") or trade_res.get("date") or _get_ist_now().date())
+    entry_date = str(trade_res.get("entry_date") or exit_date)
+    entry_t = _normalize_hms(trade_res.get("entry_time", ""))
+    exit_t = _normalize_hms(trade_res.get("exit_time", ""))
+    direction = str(trade_res.get("direction") or trade_res.get("leg") or "LONG").upper()
+    symbol = str(trade_res.get("symbol") or trade_res.get("strike") or "NIFTYFUT")
+
+    if not df_f.empty and "exit_date" in df_f.columns:
+        dup = df_f[
+            (df_f["entry_date"].astype(str) == entry_date)
+            & (df_f["entry_time"].astype(str) == entry_t)
+            & (df_f["exit_date"].astype(str) == exit_date)
+            & (df_f["exit_time"].astype(str) == exit_t)
+            & (df_f["direction"].astype(str).str.upper() == direction)
+        ]
+        if not dup.empty:
+            return
+
+    row = {
+        "date": exit_date,
+        "entry_date": entry_date,
+        "exit_date": exit_date,
+        "strategy": str(trade_res.get("strategy", config.F1_STRATEGY_NAME)),
+        "direction": direction,
+        "symbol": symbol,
+        "entry_time": entry_t,
+        "exit_time": exit_t,
+        "entry_p": round(float(trade_res.get("entry_p", 0.0)), 2),
+        "exit_p": round(float(trade_res.get("exit_p", 0.0)), 2),
+        "sl_p": round(float(trade_res.get("sl_p", 0.0)), 2),
+        "capital_used": round(float(trade_res.get("cost", trade_res.get("capital_used", config.FUTURES_MARGIN_PER_LOT))), 2),
+        "lots": int(trade_res.get("lots", config.FUTURES_LOTS)),
+        "lot_size": int(trade_res.get("lot_size", config.LOT_SIZE)),
+        "gross_pnl": round(float(trade_res.get("gross_pnl", 0.0)), 2),
+        "charges": round(float(trade_res.get("charges", 0.0)), 2),
+        "net_pnl": round(float(trade_res.get("net_pnl", 0.0)), 2),
+        "exit_reason": str(trade_res.get("exit_reason", "")),
+        "data_feed": str(trade_res.get("data_feed", "Angel One Real Futures")),
+        "quoted_net_pnl": trade_res.get("quoted_net_pnl"),
+        "entry_depth": json.dumps(trade_res.get("entry_depth")),
+        "exit_depth": json.dumps(trade_res.get("exit_depth")),
+        "entry_alert_accepted": trade_res.get("entry_alert_accepted"),
+        "exit_alert_accepted": trade_res.get("exit_alert_accepted"),
+        "record_type": trade_res.get("record_type", "forward_paper"),
+        "signal_time": trade_res.get("signal_time", ""),
+    }
+
+    df_f = pd.concat([df_f, pd.DataFrame([row])], ignore_index=True)
+    df_f.sort_values(by=["exit_date", "exit_time"], inplace=True)
+    df_f.to_csv(fut_csv + ".tmp", index=False)
+    os.replace(fut_csv + ".tmp", fut_csv)
+    refresh_markdown_journal()
+
+
 def refresh_markdown_journal():
     """
     Regenerates data/trade_journal.md with:
-    1. 🟢 Live Active Open Positions (In-Flight)
-    2. 📊 Performance Summary
-    3. 📜 Complete Chronological Trade Ledger
+    1. Live Active Open Positions (Options + Overnight Futures)
+    2. Options Core Performance Summary (INR 38,000 Pool: S1, S2, S3 Paper-Only)
+    3. Futures Trend F1 Performance Summary & Ledger (INR 3,50,000 Pool)
+    4. Complete Chronological Option Trade Ledger
     """
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = _get_ist_now().strftime("%Y-%m-%d %H:%M:%S")
 
     # Load active positions
     active_pos = load_active_positions()
     active_rows = []
     for s_key, pos in active_pos.items():
         if pos:
-            e_time = pos.get("entry_time", "")
-            if isinstance(e_time, str) and "T" in e_time:
-                e_time = e_time.split("T")[-1].split(".")[0]
-            elif hasattr(e_time, "strftime"):
-                e_time = e_time.strftime("%H:%M:%S")
+            raw_et = pos.get("entry_time", "")
+            e_date_disp = str(pos.get("entry_date", ""))
+            if isinstance(raw_et, str) and "T" in raw_et:
+                if not e_date_disp:
+                    e_date_disp = raw_et.split("T")[0]
+                e_time = raw_et.split("T")[-1].split(".")[0]
+            elif hasattr(raw_et, "strftime"):
+                if not e_date_disp:
+                    e_date_disp = raw_et.strftime("%Y-%m-%d")
+                e_time = raw_et.strftime("%H:%M:%S")
+            else:
+                e_time = str(raw_et)
 
-            strat_label = pos.get("strategy_name", f"Strategy {s_key.upper()}")
-            strike = pos.get("strike", f"{pos.get('ce_symbol', '')} + {pos.get('pe_symbol', '')}")
-            side = pos.get("opt_type", "CE+PE")
-            entry_p = pos.get("entry_tot", pos.get("entry_p", 0.0))
+            is_fut = (s_key == "f1") or (pos.get("instrument_type") == "FUTURES")
+            strat_label = pos.get("strategy_name") or (
+                config.F1_STRATEGY_NAME if is_fut else f"Strategy {s_key.upper()}"
+            )
+            strike = pos.get("strike") or pos.get("symbol") or ""
+            side = pos.get("direction", pos.get("opt_type", "CE"))
+            entry_p = pos.get("entry_p", 0.0)
             cost = pos.get("cost", 0.0)
 
-            # Target & Stop Loss
-            tgt = pos.get("target_p", "")
-            if not tgt:
-                ce_tgt = pos.get("ce_tgt", 0)
-                pe_tgt = pos.get("pe_tgt", 0)
-                tgt = f"CE: ₹{ce_tgt:.1f} | PE: ₹{pe_tgt:.1f}" if ce_tgt else "N/A"
-            else:
-                tgt = f"₹{float(tgt):.2f}"
-
-            sl = pos.get("stop_p", pos.get("sl_p", ""))
-            if not sl:
-                ce_sl = pos.get("ce_sl", 0)
-                pe_sl = pos.get("pe_sl", 0)
-                sl = f"CE: ₹{ce_sl:.1f} | PE: ₹{pe_sl:.1f}" if ce_sl else "N/A"
-            else:
-                sl = f"₹{float(sl):.2f}"
+            tgt = pos.get("target_p", 0.0)
+            tgt_str = "Opposite SMA 10/30 Reversal" if is_fut or not tgt else f"₹{float(tgt):.2f}"
+            sl = pos.get("stop_p", pos.get("sl_p", 0.0))
+            sl_str = f"₹{float(sl):.2f}" if sl else "N/A"
+            entry_disp = f"{e_date_disp} {e_time}".strip() if is_fut else str(e_time)
 
             active_rows.append({
                 "strategy": strat_label,
                 "side": side,
                 "strike": strike,
-                "entry_time": str(e_time),
-                "entry_p": f"₹{float(entry_p):.2f}",
-                "tgt": tgt,
-                "sl": sl,
-                "cost": f"₹{float(cost):.2f}",
-                "status": "🟢 ACTIVE / IN-PROGRESS"
+                "entry_time": entry_disp,
+                "entry_p": f"₹{float(entry_p):,.2f}" if is_fut else f"₹{float(entry_p):.2f}",
+                "tgt": tgt_str,
+                "sl": sl_str,
+                "cost": f"₹{float(cost):,.2f}",
+                "status": "🌙 OVERNIGHT ACTIVE" if is_fut else "🟢 ACTIVE / IN-PROGRESS",
             })
 
-    # Load trade ledger
+    # Load option ledger
     df_j = pd.DataFrame()
     if os.path.exists(TRADE_JOURNAL_CSV):
         try:
@@ -288,27 +401,38 @@ def refresh_markdown_journal():
         except Exception:
             df_j = pd.DataFrame()
 
+    # Load futures ledger
+    df_f = pd.DataFrame()
+    fut_csv = get_futures_journal_path()
+    if os.path.exists(fut_csv):
+        try:
+            df_f = pd.read_csv(fut_csv)
+            if not df_f.empty and "exit_date" in df_f.columns and "exit_time" in df_f.columns:
+                df_f.sort_values(by=["exit_date", "exit_time"], inplace=True)
+        except Exception:
+            df_f = pd.DataFrame()
+
     with open(TRADE_JOURNAL_MD, "w", encoding="utf-8") as f:
-        f.write("# 📈 Live Option Trading Journal & Paper Execution Log\n\n")
+        f.write("# 📈 Live Options + Futures Trading Journal & Paper Execution Log\n\n")
         f.write(f"*Last Updated: {now_str} IST*\n\n")
         f.write("---\n\n")
 
         # 1. Active Positions Section
         f.write("## 🟢 Live Active Open Positions (In-Flight)\n\n")
         if active_rows:
-            f.write("| Strategy | Side | Strike / Contract | Entry Time | Entry Price | Target Price | Stop Loss | Capital Deployed | Status |\n")
+            f.write("| Strategy | Side | Strike / Contract | Entry Time | Entry Price | Target / Exit Rule | Stop Loss | Capital / Margin | Status |\n")
             f.write("|:---|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|\n")
             for ar in active_rows:
                 f.write(f"| **{ar['strategy']}** | `{ar['side']}` | {ar['strike']} | {ar['entry_time']} | {ar['entry_p']} | {ar['tgt']} | {ar['sl']} | {ar['cost']} | `{ar['status']}` |\n")
             f.write("\n")
         else:
             f.write("> ℹ️ **No active open positions currently in-flight.**  \n")
-            f.write("> *Capital deployed: ₹0.00 | Bot is actively scanning 1-minute market candles for breakout triggers.*  \n\n")
+            f.write("> *Bot is actively scanning 1-minute Options & 15-minute NIFTY Futures candles.*\n\n")
 
         f.write("---\n\n")
 
-        # 2. Performance Summary
-        f.write("## 📊 Live Paper Trading Performance Summary\n\n")
+        # 2. Options Core Performance Summary
+        f.write("## 📊 Options Core Performance Summary (S1, S2, S3 Paper-Only)\n\n")
         tot = len(df_j) if not df_j.empty else 0
         wins = len(df_j[df_j["net_pnl"] > 0]) if not df_j.empty and "net_pnl" in df_j.columns else 0
         losses = len(df_j[df_j["net_pnl"] <= 0]) if not df_j.empty and "net_pnl" in df_j.columns else 0
@@ -316,19 +440,52 @@ def refresh_markdown_journal():
         tot_pnl = float(df_j["net_pnl"].sum()) if not df_j.empty and "net_pnl" in df_j.columns else 0.0
         current_bal = config.INITIAL_CAPITAL + tot_pnl
 
-        f.write(f"- **Starting Portfolio Capital**: INR {config.INITIAL_CAPITAL:,.2f}\n")
-        f.write(f"- **Total Executed Trades**: {tot}\n")
+        f.write(f"- **Starting Options Pool**: INR {config.INITIAL_CAPITAL:,.2f}\n")
+        f.write(f"- **Total Executed Option Trades**: {tot}\n")
         f.write(f"- **Win Rate**: {wr:.1f}% ({wins} Wins / {losses} Losses)\n")
-        f.write(f"- **Net Realized PnL**: **INR {tot_pnl:+,.2f}**\n")
-        f.write(f"- **Current Account Balance**: **INR {current_bal:+,.2f}** ({((current_bal-config.INITIAL_CAPITAL)/config.INITIAL_CAPITAL*100):+.1f}% Return)\n\n")
+        f.write(f"- **Net Realized Options PnL**: **INR {tot_pnl:+,.2f}**\n")
+        f.write(f"- **Current Options Balance**: **INR {current_bal:+,.2f}** ({((current_bal-config.INITIAL_CAPITAL)/config.INITIAL_CAPITAL*100):+.1f}% Return)\n\n")
+
+        f.write("---\n\n")
+
+        # 3. Dedicated Futures Performance Summary & Ledger
+        f.write("## ⚡ Futures F1: Nifty 15M SMA 10/30 Trend (Dedicated ₹3,50,000 Pool · Overnight ON)\n\n")
+        ftot = len(df_f) if not df_f.empty else 0
+        fwins = len(df_f[df_f["net_pnl"] > 0]) if not df_f.empty and "net_pnl" in df_f.columns else 0
+        flosses = len(df_f[df_f["net_pnl"] <= 0]) if not df_f.empty and "net_pnl" in df_f.columns else 0
+        fwr = (fwins / ftot * 100) if ftot > 0 else 0.0
+        fpnl = float(df_f["net_pnl"].sum()) if not df_f.empty and "net_pnl" in df_f.columns else 0.0
+        fbal = config.FUTURES_INITIAL_CAPITAL + fpnl
+
+        f.write(f"- **Starting Futures Pool**: INR {config.FUTURES_INITIAL_CAPITAL:,.2f} (1 Lot Margin ~INR {config.FUTURES_MARGIN_PER_LOT:,.0f})\n")
+        f.write(f"- **Total Closed Futures Trades**: {ftot}\n")
+        f.write(f"- **Win Rate**: {fwr:.1f}% ({fwins} Wins / {flosses} Losses)\n")
+        f.write(f"- **Net Realized Futures PnL**: **INR {fpnl:+,.2f}**\n")
+        f.write(f"- **Current Futures Balance**: **INR {fbal:+,.2f}** ({((fbal-config.FUTURES_INITIAL_CAPITAL)/config.FUTURES_INITIAL_CAPITAL*100):+.1f}% Return)\n\n")
+
+        if not df_f.empty:
+            f.write("| Entry | Exit | Dir | Contract | Entry P | Exit P | ATR SL | Charges | Net PnL | Exit Reason |\n")
+            f.write("|:---|:---|:---:|:---|---:|---:|---:|---:|---:|:---|\n")
+            for _, r in df_f.iterrows():
+                fn = float(r.get("net_pnl", 0.0))
+                fns = f"**+₹{fn:,.2f}**" if fn > 0 else f"**-₹{abs(fn):,.2f}**"
+                f.write(
+                    f"| {r.get('entry_date', '')} {r.get('entry_time', '')} | {r.get('exit_date', '')} {r.get('exit_time', '')} | "
+                    f"{r.get('direction', '')} | {r.get('symbol', '')} | ₹{float(r.get('entry_p', 0)):,.2f} | "
+                    f"₹{float(r.get('exit_p', 0)):,.2f} | ₹{float(r.get('sl_p', 0)):,.2f} | "
+                    f"₹{float(r.get('charges', 0)):.2f} | {fns} | {r.get('exit_reason', '')} |\n"
+                )
+            f.write("\n")
+        else:
+            f.write("*No closed Futures trades logged yet (watching 15m SMA 10/30 crossover with RSI 50 filter).*\n\n")
 
         f.write("---\n\n")
 
         if "record_type" in df_j:
             forward = df_j[df_j["record_type"] == "forward_paper"]
-            f.write("## Forward paper results by strategy\n\n")
+            f.write("## Forward paper results by strategy (Options)\n\n")
             if forward.empty:
-                f.write("No closed forward trades recorded under the new tracking format.\n\n")
+                f.write("No closed forward option trades recorded under the new tracking format.\n\n")
             else:
                 f.write("| Strategy | Closed trades | Net paper P&L | Trades with paired quotes | Net at sampled quotes |\n|---|---:|---:|---:|---:|\n")
                 for name, trades in forward.groupby("strategy"):
@@ -336,8 +493,8 @@ def refresh_markdown_journal():
                     sampled = f"INR {quoted.sum():+,.2f}" if len(quoted) else "Unavailable"
                     f.write(f"| {name} | {len(trades)} | INR {trades['net_pnl'].sum():+,.2f} | {len(quoted)} | {sampled} |\n")
                 f.write("\n")
-        # 3. Complete Trade Ledger
-        f.write("## 📜 Complete Historical Trade Ledger\n\n")
+        # 4. Complete Trade Ledger
+        f.write("## 📜 Complete Historical Option Trade Ledger\n\n")
         if not df_j.empty:
             f.write("| Date | Strategy | Leg | Strike | Entry | Exit | Entry P | Exit P | Capital | Net PnL | Exit Reason | Data Feed |\n")
             f.write("|:---|:---|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|:---|:---|\n")
@@ -347,7 +504,7 @@ def refresh_markdown_journal():
                 f.write(f"| {r['date']} | {r['strategy']} | {r['leg']} | {r['strike']} | {r['entry_time']} | {r['exit_time']} | ₹{float(r['entry_p']):.2f} | ₹{float(r['exit_p']):.2f} | ₹{float(r['capital_used']):.2f} | {net_str} | {r['exit_reason']} | {r['data_feed']} |\n")
             f.write("\n")
         else:
-            f.write("*No closed trades logged yet.*\n\n")
+            f.write("*No closed option trades logged yet.*\n\n")
 
 def auto_catchup_missing_trading_days(api, df_all: pd.DataFrame, df_bn: pd.DataFrame, up_to_date=None) -> List[str]:
     """
@@ -362,8 +519,8 @@ def auto_catchup_missing_trading_days(api, df_all: pd.DataFrame, df_bn: pd.DataF
     from daily_result_checker import (
         evaluate_strategy_1,
         evaluate_strategy_2,
-        evaluate_strategy_3
     )
+    from src.strategies.nifty_1m_scalper import evaluate_strategy_3
 
     df_all_dt = df_all.copy()
     df_all_dt["date_only"] = pd.to_datetime(df_all_dt["timestamp"]).dt.date
@@ -406,22 +563,19 @@ def auto_catchup_missing_trading_days(api, df_all: pd.DataFrame, df_bn: pd.DataF
     caught_up = []
     for d in missed_dates:
         print(f"=== [AUTO-CATCHUP] Auditing Missed Day: {d.strftime('%A, %d-%b-%Y')} ===")
-        from src.strategies.nifty_1m_scalper import evaluate_strategy_4
         s1_res = evaluate_strategy_1(df_all, d, api=api) if config.S1_ENABLED else {"trade_occurred": False}
         s2_res = evaluate_strategy_2(df_bn, d, api=api) if (not df_bn.empty and config.S2_ENABLED) else {"trade_occurred": False}
         s3_res = evaluate_strategy_3(df_all, d, api=api) if config.S3_ENABLED else {"trade_occurred": False}
-        s4_res = evaluate_strategy_4(df_all, d, api=api) if config.S4_ENABLED else {"trade_occurred": False}
 
         day_trades_count = 0
         day_net_pnl = 0.0
         day_trades = []
 
-        # Log any trades that occurred across Quad-Strategy core
+        # Log any trades that occurred across the 3 active Options strategies
         eval_list = []
         if config.S1_ENABLED: eval_list.append(("Strategy 1: Nifty 15M Directional Breakout", s1_res))
         if config.S2_ENABLED: eval_list.append(("Strategy 2: BankNIFTY 15M Directional Breakout", s2_res))
-        if config.S3_ENABLED: eval_list.append(("Strategy 3: Nifty Decoupled Asymmetric Strangle (DAS)", s3_res))
-        if config.S4_ENABLED: eval_list.append(("Strategy 4: Nifty 1M Pullback Scalper", s4_res))
+        if config.S3_ENABLED: eval_list.append(("Strategy 3: Nifty 1M Pullback Scalper", s3_res))
 
         for s_name, s_res in eval_list:
             if s_res.get("trade_occurred", False):

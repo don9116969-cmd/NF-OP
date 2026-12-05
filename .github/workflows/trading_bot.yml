@@ -64,7 +64,11 @@ jobs:
         run: |
           git config --global user.name "Nifty Bot Cloud Runner"
           git config --global user.email "bot@github-actions.internal"
-          git add data/trade_journal.md data/trade_journal.csv data/active_positions.json data/sent_alerts.json data/audited_days.json data/nifty_1min_real.csv data/banknifty_1min_real.csv
+          for f in data/trade_journal.md data/trade_journal.csv data/futures_journal.csv data/futures_state.json data/active_positions.json data/sent_alerts.json data/audited_days.json data/nifty_1min_real.csv data/banknifty_1min_real.csv data/nifty_fut_1min_real.csv; do
+            if [ -f "$f" ]; then
+              git add "$f"
+            fi
+          done
           if ! git diff --staged --quiet; then
             git commit -m "Auto-update trade journal and market candles [skip ci]"
           fi

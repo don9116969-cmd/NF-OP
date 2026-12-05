@@ -1,16 +1,12 @@
 """
-Quad-Strategy Daily Result Checker & Live Portfolio Engine.
-Portfolio Components:
-1. Strategy 1: Nifty 15M Directional Breakout (Trend Aligned ATM, SL -16%, TP +60%)
+Multi-Index Options + Futures Daily Result Checker & Portfolio Auditor.
+Options Core (INR 38,000 Pool):
+1. Strategy 1: Nifty 15M Directional Breakout (Trend Aligned ATM, SL -14%, TP +60%)
 2. Strategy 2: BankNIFTY 15M Directional Breakout (Trend Aligned 100-pt OTM, SL -25%, TP +80%)
-3. Strategy 3: Nifty Decoupled Asymmetric Strangle (DAS) (Delta-Neutral Volatility Compression & Kinetic Expansion)
-4. Strategy 4: Nifty 1M Pullback Option Scalper (Behavioral Mirror, Target +10%, SL -11.5%, 1-Loss Kill Switch)
+3. Strategy 3: Nifty 1M Pullback Option Scalper (Paper Only, Target +10%, SL -11.5%, 1-Loss Kill Switch)
 
-Features:
-- Auto-syncs latest 1-min candles from Angel One SmartAPI to data/nifty_1min_real.csv & data/banknifty_1min_real.csv
-- Checks all 4 strategies for today or any past date
-- Displays complete trade breakdown, exit triggers, and net PnL
-- Tracks cumulative INR 10,000 portfolio ledger & journal
+Futures Core (Dedicated INR 3,50,000 Pool · Overnight ON):
+F1. Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI 50/50, Opposite-Cross Reversal)
 """
 
 import os
@@ -25,10 +21,15 @@ import pyotp
 from src.data.smartapi_client import SmartConnect
 
 from src.features.greeks import black_scholes_price
-from src.decoupled_strangle.das_engine import evaluate_das_for_day
-from src.strategies.nifty_1m_scalper import evaluate_strategy_4
+from src.strategies.nifty_1m_scalper import evaluate_strategy_3
+from src.strategies.nifty_futures_trend import (
+    resample_completed_15m_bars,
+    compute_futures_15m_indicators,
+    step_futures_bars,
+)
 from src.data.real_option_feed import (
     get_active_option_contract,
+    get_active_futures_contract,
     fetch_real_option_candles,
     get_candle_feed,
     select_dynamic_affordable_strike
@@ -40,6 +41,7 @@ ENV_PATH = os.path.join(BASE_DIR, ".env")
 LEDGER_PATH = os.path.join(BASE_DIR, "data", "paper_trading_ledger.csv")
 CANDLE_FILE = os.path.join(BASE_DIR, "data", "nifty_1min_real.csv")
 BANKNIFTY_CANDLE_FILE = os.path.join(BASE_DIR, "data", "banknifty_1min_real.csv")
+FUTURES_CANDLE_FILE = os.path.join(BASE_DIR, "data", "nifty_fut_1min_real.csv")
 TRADE_JOURNAL_CSV = os.path.join(BASE_DIR, "data", "trade_journal.csv")
 TRADE_JOURNAL_MD = os.path.join(BASE_DIR, "data", "trade_journal.md")
 
@@ -70,7 +72,14 @@ def get_smart_api() -> SmartConnect:
                 print(f"[WARN] Angel One login connection error: {e}")
     return None
 
-def sync_and_update_candles(api: SmartConnect, local_file: str = CANDLE_FILE, symbol_token: str = "99926000") -> pd.DataFrame:
+def sync_and_update_candles(
+    api: SmartConnect,
+    local_file: str = CANDLE_FILE,
+    symbol_token: str = "99926000",
+    exchange: str = "NSE",
+    instrument_name: str = None,
+    lookback_days: int = 5,
+) -> pd.DataFrame:
     os.makedirs(os.path.dirname(local_file), exist_ok=True)
     df_existing = pd.DataFrame()
     last_dt = None
@@ -89,39 +98,54 @@ def sync_and_update_candles(api: SmartConnect, local_file: str = CANDLE_FILE, sy
     now = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=5, minutes=30)
     now = now.replace(tzinfo=None)
     if last_dt is None:
-        from_dt = now - datetime.timedelta(days=5)
+        from_dt = now - datetime.timedelta(days=lookback_days)
     else:
         from_dt = last_dt
 
     if api and (now - last_dt if last_dt is not None else datetime.timedelta(days=1)) >= datetime.timedelta(minutes=1):
-        from_str = from_dt.strftime("%Y-%m-%d %H:%M")
+        label = instrument_name or ("BankNIFTY" if symbol_token == "99926009" else "NIFTY 50")
         to_str = now.strftime("%Y-%m-%d %H:%M")
-        instrument_name = "BankNIFTY" if symbol_token == "99926009" else "NIFTY 50"
-        print(f"[AUTO-SYNC] Checking Angel One for new {instrument_name} candles from {from_str} to {to_str}...")
 
         import time as time_lib
-        res = None
-        for attempt in range(2):
-            try:
-                res = api.getCandleData({
-                    "exchange": "NSE",
-                    "symboltoken": symbol_token,
-                    "interval": "ONE_MINUTE",
-                    "fromdate": from_str,
-                    "todate": to_str
-                })
-                break
-            except Exception as e:
-                if ("exceeding access rate" in str(e) or "Access denied" in str(e)) and attempt == 0:
-                    time_lib.sleep(2.5)
-                    continue
-                print(f"[WARN] Auto-sync failed: {e}")
-                break
+        # Chunk ranges <= 14 days so Angel One SmartAPI returns full 1-min history on cold start
+        chunks = []
+        cursor = from_dt
+        while cursor < now:
+            chunk_end = min(now, cursor + datetime.timedelta(days=14))
+            chunks.append((cursor.strftime("%Y-%m-%d %H:%M"), chunk_end.strftime("%Y-%m-%d %H:%M")))
+            cursor = chunk_end
 
-        if res and res.get("status") and res.get("data"):
-            new_bars = pd.DataFrame(res["data"], columns=["timestamp", "open", "high", "low", "close", "volume"])
+        downloaded_parts = []
+        print(f"[AUTO-SYNC] Checking Angel One for new {label} candles from {from_dt.strftime('%Y-%m-%d %H:%M')} to {to_str}...")
+        for idx_c, (c_from, c_to) in enumerate(chunks):
+            res = None
+            for attempt in range(2):
+                try:
+                    if idx_c > 0:
+                        time_lib.sleep(0.5)
+                    res = api.getCandleData({
+                        "exchange": exchange,
+                        "symboltoken": str(symbol_token),
+                        "interval": "ONE_MINUTE",
+                        "fromdate": c_from,
+                        "todate": c_to
+                    })
+                    break
+                except Exception as e:
+                    if ("exceeding access rate" in str(e) or "Access denied" in str(e)) and attempt == 0:
+                        time_lib.sleep(2.5)
+                        continue
+                    print(f"[WARN] Auto-sync failed: {e}")
+                    break
+            if res and res.get("status") and res.get("data"):
+                downloaded_parts.append(
+                    pd.DataFrame(res["data"], columns=["timestamp", "open", "high", "low", "close", "volume"])
+                )
+
+        if downloaded_parts:
+            new_bars = pd.concat(downloaded_parts, ignore_index=True)
             new_bars["timestamp"] = pd.to_datetime(new_bars["timestamp"]).dt.tz_localize(None)
-            print(f"[AUTO-SYNC] Downloaded {len(new_bars)} live/recent candles from Angel One.")
+            print(f"[AUTO-SYNC] Downloaded {len(new_bars)} live/recent candles for {label}.")
 
             if not df_existing.empty:
                 df_combined = pd.concat([df_existing, new_bars], ignore_index=True)
@@ -134,11 +158,58 @@ def sync_and_update_candles(api: SmartConnect, local_file: str = CANDLE_FILE, sy
             df_combined.to_csv(local_file, index=False)
             print(f"[AUTO-SYNC] Successfully updated {local_file}! Total dataset: {len(df_combined)} candles (Latest: {df_combined['timestamp'].max()}).")
             return df_combined
-        elif res and res.get("status"):
-            print(f"[AUTO-SYNC] Candles are up to date.")
-
+        else:
+            print(f"[AUTO-SYNC] {label} candles are up to date.")
 
     return df_existing
+
+
+def sync_futures_candles(
+    api: SmartConnect = None,
+    target_date: datetime.date = None,
+    local_file: str = FUTURES_CANDLE_FILE,
+    exclude_expiry_today: bool = False,
+) -> tuple[pd.DataFrame, dict]:
+    """
+    Resolves active front-month NIFTY FUTIDX contract and keeps `data/nifty_fut_1min_real.csv`
+    warm and free of contract-switch basis jumps.
+    """
+    now_ist = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=5, minutes=30)).replace(tzinfo=None)
+    ref_date = target_date or now_ist.date()
+    contract = get_active_futures_contract(ref_date, "NIFTY", exclude_expiry_today=exclude_expiry_today)
+
+    from src.utils.journal_manager import load_futures_state, save_futures_state
+    f_state = load_futures_state()
+
+    if contract and api:
+        prev_sym = f_state.get("active_symbol")
+        contract_changed = bool(prev_sym and prev_sym != contract["symbol"])
+        if contract_changed and os.path.exists(local_file):
+            # Avoid artificial basis jump when rolling to next-month contract: pull fresh history of new contract
+            try:
+                os.remove(local_file)
+            except OSError:
+                pass
+        df_fut = sync_and_update_candles(
+            api,
+            local_file=local_file,
+            symbol_token=contract["token"],
+            exchange=contract.get("exch_seg", "NFO"),
+            instrument_name=contract["symbol"],
+            lookback_days=25,
+        )
+        if not contract_changed or f_state.get("active_symbol") != contract["symbol"]:
+            f_state["active_symbol"] = contract["symbol"]
+            f_state["active_token"] = str(contract["token"])
+            f_state["expiry_date"] = str(contract["expiry_date"])
+            save_futures_state(f_state)
+        return df_fut, contract
+
+    df_local = pd.read_csv(local_file) if os.path.exists(local_file) else pd.DataFrame()
+    if not df_local.empty and "timestamp" in df_local.columns:
+        df_local["timestamp"] = pd.to_datetime(df_local["timestamp"], errors="coerce").dt.tz_localize(None)
+        df_local.dropna(subset=["timestamp"], inplace=True)
+    return df_local, contract
 
 def evaluate_strategy_1(df_full: pd.DataFrame, target_date: datetime.date, api: SmartConnect = None) -> dict:
     """
@@ -487,24 +558,9 @@ def evaluate_strategy_2(df_banknifty: pd.DataFrame, target_date: datetime.date, 
     })
     return info
 
-def evaluate_strategy_3(df_full: pd.DataFrame, target_date: datetime.date, api: SmartConnect = None) -> dict:
-    """
-    Strategy 3: Nifty Decoupled Asymmetric Strangle (DAS)
-    Delta-Neutral Volatility Compression (< 30) & Kinetic Velocity Expansion (>= 35).
-    Dynamically scans OTM CE and PE strikes (35-68 pts premium, budget <= Rs 8,500).
-    Decoupled Asymmetric Exit:
-    - Surging winning leg captured at +60% target
-    - Decaying losing leg stopped at -12%
-    - Combined stop loss at -25% or 50-minute holding cutoff
-    """
-    res = evaluate_das_for_day(df_full, target_date, api=api)
-    if res.get("trade_occurred", False):
-        res["strategy"] = "Strategy 3: Nifty Decoupled Asymmetric Strangle (DAS)"
-    return res
-
-def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, s3: dict, s4: dict):
+def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, s3: dict, f1_summary: dict = None):
     print("\n" + "=" * 95)
-    print(f"      QUAD-STRATEGY QUANT PORTFOLIO DAILY RESULT CHECKER: {target_date.strftime('%A, %d-%b-%Y')}")
+    print(f"   OPTIONS + FUTURES PORTFOLIO DAILY RESULT CHECKER: {target_date.strftime('%A, %d-%b-%Y')}")
     print("=" * 95)
 
     def print_strategy_box(title, s):
@@ -522,7 +578,7 @@ def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, s3
             n_trades = s.get("num_trades_day", 1)
             t_str = f" ({n_trades} Trades Executed Today)" if n_trades > 1 else ""
             print(f"-> STATUS: TRADE EXECUTED | Net PnL: INR {p_col}{s.get('net_pnl', 0.0):.2f}{t_str}")
-            
+
             all_t = s.get("all_trades") if (s.get("all_trades") and len(s.get("all_trades")) > 1) else [s]
             for idx, tr in enumerate(all_t):
                 prefix = f"   Trade {idx+1}: " if len(all_t) > 1 else "   "
@@ -541,10 +597,16 @@ def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, s3
 
     print_strategy_box("STRATEGY 1: NIFTY 15M DIRECTIONAL BREAKOUT", s1)
     print_strategy_box("STRATEGY 2: BANKNIFTY 15M DIRECTIONAL BREAKOUT", s2)
-    print_strategy_box("STRATEGY 3: NIFTY DECOUPLED ASYMMETRIC STRANGLE (DAS)", s3)
-    print_strategy_box("STRATEGY 4: NIFTY 1M PULLBACK OPTION SCALPER", s4)
+    print_strategy_box("STRATEGY 3: NIFTY 1M PULLBACK OPTION SCALPER (PAPER ONLY)", s3)
 
-    # Dynamic computation of portfolio table directly from trade_journal.csv
+    if f1_summary:
+        print("[FUTURES F1: NIFTY 15M SMA 10/30 TREND (OVERNIGHT ON · ₹3.50L POOL)]")
+        print(f"-> {f1_summary.get('status_line', 'Scanning 15m bars')}")
+        if f1_summary.get("open_note"):
+            print(f"   Open Position: {f1_summary['open_note']}")
+        print("-" * 95)
+
+    # Dynamic computation of option portfolio table directly from trade_journal.csv
     portfolio_table = []
     tot_trades_all = 0
     tot_wins_all = 0
@@ -563,8 +625,8 @@ def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, s3
     strategies_list = [
         ("Strategy 1", "Strategy 1: Nifty 15M Directional Breakout"),
         ("Strategy 2", "Strategy 2: BankNIFTY 15M Directional Breakout"),
-        ("Strategy 3", "Strategy 3: Nifty Decoupled Asymmetric Strangle (DAS)"),
-        ("Strategy 4", "Strategy 4: Nifty 1M Pullback Scalper"),
+        ("Pullback Scalper", "Strategy 3: Nifty 1M Pullback Scalper (Paper Only)"),
+        ("Decoupled Asymmetric Strangle", "Archived: Nifty DAS Strangle (Removed)"),
     ]
 
     for key_pattern, label in strategies_list:
@@ -592,7 +654,7 @@ def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, s3
 
             p_sign = "+" if net_val >= 0 else ""
             portfolio_table.append([label, f"{t_count} Trades", f"{wr:.1f}% Win Rate", f"{pf:.2f} PF", f"Max DD: INR {dd:,.0f}", f"{p_sign}INR {net_val:,.2f}"])
-        else:
+        elif "Archived" not in label:
             portfolio_table.append([label, "0 Trades", "0.0% Win Rate", "0.00 PF", "Max DD: INR 0", "INR 0.00"])
 
     comb_wr = (tot_wins_all / tot_trades_all * 100.0) if tot_trades_all > 0 else 0.0
@@ -602,7 +664,7 @@ def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, s3
     comb_sign = "+" if tot_net_all >= 0 else ""
 
     portfolio_table.append([
-        "COMBINED QUAD-STRATEGY PORTFOLIO",
+        "COMBINED OPTIONS PORTFOLIO",
         f"{tot_trades_all} Trades",
         f"{comb_wr:.1f}% Win Rate",
         f"{comb_pf:.2f} PF",
@@ -610,12 +672,20 @@ def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, s3
         f"{comb_sign}INR {tot_net_all:,.2f}"
     ])
 
-    print("\n" + " " * 20 + "--- CUMULATIVE QUAD-STRATEGY PORTFOLIO SUMMARY ---")
+    print("\n" + " " * 20 + "--- CUMULATIVE OPTIONS PORTFOLIO SUMMARY ---")
     print(tabulate(portfolio_table, headers=["Strategy", "Trades", "Win Rate", "Profit Factor", "Risk (Max DD)", "Net Return"], tablefmt="grid"))
     curr_bal = config.INITIAL_CAPITAL + tot_net_all
     ret_pct = (tot_net_all / config.INITIAL_CAPITAL) * 100.0
     r_sign = "+" if ret_pct >= 0 else ""
-    print(f"\nAccount Capital: INR {config.INITIAL_CAPITAL:,.2f}  -->  Current Portfolio Balance: INR {curr_bal:,.2f} ({r_sign}{ret_pct:.1f}% Growth)")
+    print(f"\nOptions Pool: INR {config.INITIAL_CAPITAL:,.2f}  -->  Current Balance: INR {curr_bal:,.2f} ({r_sign}{ret_pct:.1f}% Growth)")
+
+    from src.utils.journal_manager import get_futures_journal_path
+    fut_csv = get_futures_journal_path()
+    df_f = pd.read_csv(fut_csv) if os.path.exists(fut_csv) else pd.DataFrame()
+    ft_cnt = len(df_f)
+    f_net = float(df_f["net_pnl"].sum()) if not df_f.empty and "net_pnl" in df_f.columns else 0.0
+    f_bal = config.FUTURES_INITIAL_CAPITAL + f_net
+    print(f"Futures Pool: INR {config.FUTURES_INITIAL_CAPITAL:,.2f}  -->  Current Balance: INR {f_bal:,.2f} ({ft_cnt} Closed Trades, Net: INR {f_net:+,.2f})")
     print("=" * 95 + "\n")
 
 def log_trade_to_journal(target_date, strategy_name: str, trade_res: dict):
@@ -623,7 +693,7 @@ def log_trade_to_journal(target_date, strategy_name: str, trade_res: dict):
     _log_trade(target_date, strategy_name, trade_res)
 
 def run():
-    parser = argparse.ArgumentParser(description="Quad-Strategy Daily Result Checker")
+    parser = argparse.ArgumentParser(description="Options (S1-S3) & Futures (F1) Daily Result Checker")
     parser.add_argument("--date", type=str, default=None, help="Date to check (YYYY-MM-DD).")
     parser.add_argument("--telegram", action="store_true", default=True, help="Sync and push complete daily result summary to Telegram (default: True).")
     parser.add_argument("--no-telegram", action="store_true", help="Disable Telegram push.")
@@ -641,16 +711,21 @@ def run():
     synced = git_sync_pull()
 
     api = get_smart_api()
+    df_fut = pd.DataFrame()
+    fut_contract = None
     if api:
         print("[CONNECTED] Angel One SmartAPI connected successfully.")
         import time as time_lib
         df_all = sync_and_update_candles(api, CANDLE_FILE, "99926000")
         time_lib.sleep(1.5)  # Enforce 1.5s pause to prevent Angel One rate limit between instruments
         df_bn = sync_and_update_candles(api, BANKNIFTY_CANDLE_FILE, "99926009")
+        time_lib.sleep(1.5)
+        df_fut, fut_contract = sync_futures_candles(api)
     else:
         print("[OFFLINE] Running with local candle dataset.")
         df_all = pd.read_csv(CANDLE_FILE) if os.path.exists(CANDLE_FILE) else pd.DataFrame()
         df_bn = pd.read_csv(BANKNIFTY_CANDLE_FILE) if os.path.exists(BANKNIFTY_CANDLE_FILE) else pd.DataFrame()
+        df_fut, fut_contract = sync_futures_candles(None)
 
     if df_all.empty:
         print("[ERROR] No Nifty data available.")
@@ -726,7 +801,14 @@ def run():
                 }
 
         # 2. Check if actual live trades occurred today for this strategy
-        strat_trades = [t for t in today_live_trades if strat_full_name.lower() in str(t.get("strategy", "")).lower() or strat_key.lower() == str(t.get("strategy", "")).lower()]
+        strat_trades = [
+            t for t in today_live_trades
+            if (
+                strat_full_name.lower() in str(t.get("strategy", "")).lower()
+                or strat_key.lower() == str(t.get("strategy", "")).lower()
+                or ("pullback" in strat_full_name.lower() and "pullback scalper" in str(t.get("strategy", "")).lower())
+            )
+        ]
         if strat_trades:
             net_tot = round(sum(float(t.get("net_pnl", 0.0)) for t in strat_trades), 2)
             gross_tot = round(sum(float(t.get("gross_pnl", 0.0)) for t in strat_trades), 2)
@@ -759,21 +841,20 @@ def run():
 
     s1_res = get_strategy_evaluation("Strategy 1", "Strategy 1: Nifty 15M Directional Breakout", evaluate_strategy_1, df_all) if config.S1_ENABLED else {"status": "DISABLED", "trade_occurred": False, "reason": "Strategy disabled"}
     s2_res = get_strategy_evaluation("Strategy 2", "Strategy 2: BankNIFTY 15M Directional Breakout", evaluate_strategy_2, df_bn) if config.S2_ENABLED else {"status": "DISABLED", "trade_occurred": False, "reason": "Strategy disabled"}
-    s3_res = get_strategy_evaluation("Strategy 3", "Strategy 3: Nifty Decoupled Asymmetric Strangle (DAS)", evaluate_strategy_3, df_all) if config.S3_ENABLED else {"status": "DISABLED", "trade_occurred": False, "reason": "Strategy disabled"}
-    s4_res = get_strategy_evaluation("Strategy 4", "Strategy 4: Nifty 1M Pullback Scalper", evaluate_strategy_4, df_all) if config.S4_ENABLED else {"status": "DISABLED", "trade_occurred": False, "reason": "Strategy disabled"}
+    s3_res = get_strategy_evaluation("Strategy 3", "Strategy 3: Nifty 1M Pullback Scalper", evaluate_strategy_3, df_all) if config.S3_ENABLED else {"status": "DISABLED", "trade_occurred": False, "reason": "Strategy disabled"}
 
-    # Record any unrecorded simulation trades for strategies that haven't traded yet today
+    # Record any unrecorded simulation trades for option strategies that haven't traded yet today
     active_evals = []
     if config.S1_ENABLED: active_evals.append(("Strategy 1: Nifty 15M Directional Breakout", s1_res))
     if config.S2_ENABLED: active_evals.append(("Strategy 2: BankNIFTY 15M Directional Breakout", s2_res))
-    if config.S3_ENABLED: active_evals.append(("Strategy 3: Nifty Decoupled Asymmetric Strangle (DAS)", s3_res))
-    if config.S4_ENABLED: active_evals.append(("Strategy 4: Nifty 1M Pullback Scalper", s4_res))
+    if config.S3_ENABLED: active_evals.append(("Strategy 3: Nifty 1M Pullback Scalper", s3_res))
 
     for s_name, s_res in active_evals:
         # Never reconcile or log in-progress / open live positions
         if s_res.get("is_open", False) or s_res.get("status") == "TRADE_IN_PROGRESS":
             continue
-        has_strat_trade = any(s_name.lower() in str(t.get("strategy", "")).lower() for t in today_live_trades)
+        match_key = "pullback scalper" if "Pullback" in s_name else s_name.lower()
+        has_strat_trade = any(match_key in str(t.get("strategy", "")).lower() for t in today_live_trades)
         if not has_strat_trade and s_res.get("trade_occurred", False):
             trades_to_log = s_res["all_trades"] if ("all_trades" in s_res and len(s_res["all_trades"]) > 1) else [s_res]
             for sub_tr in trades_to_log:
@@ -796,7 +877,102 @@ def run():
                 except Exception as e:
                     print(f"[WARN] Failed to send reconciled trade alert: {e}")
 
-    print_portfolio_dashboard(target_date, s1_res, s2_res, s3_res, s4_res)
+    from src.utils.journal_manager import (
+        load_active_positions,
+        save_active_positions,
+        load_futures_state,
+        save_futures_state,
+        log_futures_trade_to_journal,
+        get_futures_journal_path,
+    )
+    now_ist_pre = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=5, minutes=30)).replace(tzinfo=None)
+    if not args.date and config.F1_ENABLED and not df_fut.empty and now_ist_pre.time() >= datetime.time(15, 15):
+        all_pos = load_active_positions()
+        f_state = load_futures_state()
+        f_cur = all_pos.get("f1")
+        l1m = datetime.datetime.fromisoformat(f_state["last_1m_bar"]) if f_state.get("last_1m_bar") else None
+        l15m = datetime.datetime.fromisoformat(f_state["last_15m_bar"]) if f_state.get("last_15m_bar") else None
+        new_f, opened_f, closed_f, nl1m, nl15m = step_futures_bars(
+            df_fut_1m=df_fut,
+            active_pos=f_cur,
+            last_1m_ts=l1m,
+            last_15m_ts=l15m,
+            now_dt=now_ist_pre,
+            contract=fut_contract,
+        )
+        for cf in closed_f:
+            cf["record_type"] = "forward_paper"
+            log_futures_trade_to_journal(cf)
+            if args.telegram and not args.no_telegram:
+                try:
+                    from src.notifications.notifier import send_futures_exit_alert
+                    send_futures_exit_alert(
+                        strategy=config.F1_STRATEGY_NAME,
+                        symbol=str(cf.get("symbol", "")),
+                        direction=str(cf.get("direction", "LONG")),
+                        entry_p=float(cf.get("entry_p", 0.0)),
+                        exit_p=float(cf.get("exit_p", 0.0)),
+                        exit_reason=str(cf.get("exit_reason", "")),
+                        gross_pnl=float(cf.get("gross_pnl", 0.0)),
+                        charges=float(cf.get("charges", 0.0)),
+                        net_pnl=float(cf.get("net_pnl", 0.0)),
+                        entry_date=str(cf.get("entry_date", "")),
+                        entry_time=str(cf.get("entry_time", "")),
+                        exit_date=str(cf.get("exit_date", "")),
+                        time_str=str(cf.get("exit_time", "")),
+                    )
+                except Exception as e:
+                    print(f"[WARN] Failed to send post-market F1 exit alert: {e}")
+        if opened_f and new_f is not None and args.telegram and not args.no_telegram:
+            e_dt = new_f["entry_time"]
+            try:
+                from src.notifications.notifier import send_futures_entry_alert
+                send_futures_entry_alert(
+                    strategy=config.F1_STRATEGY_NAME,
+                    symbol=str(new_f.get("symbol", "")),
+                    direction=str(new_f.get("direction", "LONG")),
+                    entry_p=float(new_f.get("entry_p", 0.0)),
+                    sl_p=float(new_f.get("sl_p", 0.0)),
+                    rsi_val=float(new_f.get("rsi_entry", 50.0)),
+                    atr_val=float(new_f.get("atr_entry", 0.0)),
+                    lots=int(new_f.get("lots", config.FUTURES_LOTS)),
+                    qty=int(new_f.get("lot_size", config.LOT_SIZE)),
+                    margin_cost=float(new_f.get("cost", config.FUTURES_MARGIN_PER_LOT)),
+                    pool_capital=config.FUTURES_INITIAL_CAPITAL,
+                    time_str=e_dt.strftime("%H:%M:%S") if hasattr(e_dt, "strftime") else str(e_dt),
+                    date_str=e_dt.strftime("%Y-%m-%d") if hasattr(e_dt, "strftime") else str(target_date),
+                )
+            except Exception as e:
+                print(f"[WARN] Failed to send post-market F1 entry alert: {e}")
+        if new_f != f_cur:
+            all_pos["f1"] = new_f
+            save_active_positions(all_pos)
+        if nl1m or nl15m:
+            if nl1m: f_state["last_1m_bar"] = nl1m.isoformat()
+            if nl15m: f_state["last_15m_bar"] = nl15m.isoformat()
+            save_futures_state(f_state)
+
+    f_active = load_active_positions().get("f1")
+    fut_csv = get_futures_journal_path()
+    df_f_today = pd.DataFrame()
+    if os.path.exists(fut_csv):
+        try:
+            df_f_all = pd.read_csv(fut_csv)
+            df_f_today = df_f_all[df_f_all["date"].astype(str) == str(target_date)] if not df_f_all.empty else pd.DataFrame()
+        except Exception:
+            df_f_all = pd.DataFrame()
+    else:
+        df_f_all = pd.DataFrame()
+
+    open_note = ""
+    if f_active:
+        open_note = f"{f_active.get('direction', f_active.get('opt_type'))} {f_active.get('symbol')} @ ₹{float(f_active.get('entry_p', 0)):,.2f} (SL ₹{float(f_active.get('sl_p', 0)):,.2f})"
+    f1_summary = {
+        "status_line": f"Closed Today: {len(df_f_today)} | Day Net: INR {(float(df_f_today['net_pnl'].sum()) if not df_f_today.empty else 0.0):+,.2f}",
+        "open_note": open_note,
+    }
+
+    print_portfolio_dashboard(target_date, s1_res, s2_res, s3_res, f1_summary=f1_summary)
 
     # Mark day as audited ONLY if market session is finished (past date OR today >= 15:15 IST)
     now_ist = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=5, minutes=30)).replace(tzinfo=None)
@@ -829,6 +1005,11 @@ def run():
             except Exception:
                 pass
 
+        f_tot_pnl = round(float(df_f_all["net_pnl"].sum()), 2) if not df_f_all.empty and "net_pnl" in df_f_all.columns else 0.0
+        f_day_cnt = len(df_f_today)
+        f_day_pnl = round(float(df_f_today["net_pnl"].sum()), 2) if not df_f_today.empty and "net_pnl" in df_f_today.columns else 0.0
+        f_bal = round(config.FUTURES_INITIAL_CAPITAL + f_tot_pnl, 2)
+
         try:
             from src.notifications.notifier import (
                 send_daily_summary_alert,
@@ -842,7 +1023,12 @@ def run():
                     trades_count=daily_trades_count,
                     daily_pnl=round(daily_net_pnl, 2),
                     total_pnl=tot_pnl,
-                    current_balance=round(config.INITIAL_CAPITAL + tot_pnl, 2)
+                    current_balance=round(config.INITIAL_CAPITAL + tot_pnl, 2),
+                    futures_trades_count=f_day_cnt,
+                    futures_daily_pnl=f_day_pnl,
+                    futures_total_pnl=f_tot_pnl,
+                    futures_balance=f_bal,
+                    futures_open_note=open_note,
                 )
 
             else:

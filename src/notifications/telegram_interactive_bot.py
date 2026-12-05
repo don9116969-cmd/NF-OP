@@ -25,29 +25,96 @@ from .notifier import (
     send_telegram_document
 )
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "data")
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DATA_DIR = os.path.join(BASE_DIR, "data")
 ACTIVE_POS_FILE = os.path.join(DATA_DIR, "active_positions.json")
 JOURNAL_CSV_FILE = os.path.join(DATA_DIR, "trade_journal.csv")
+FUTURES_JOURNAL_CSV_FILE = os.path.join(DATA_DIR, "futures_journal.csv")
 JOURNAL_MD_FILE = os.path.join(DATA_DIR, "trade_journal.md")
 
 NIFTY_CANDLE_FILE = os.path.join(DATA_DIR, "nifty_1min_real.csv")
 BANKNIFTY_CANDLE_FILE = os.path.join(DATA_DIR, "banknifty_1min_real.csv")
+FUTURES_CANDLE_FILE = os.path.join(DATA_DIR, "nifty_fut_1min_real.csv")
+
+_LAST_SYNC_TS = 0.0
+
+
+def _maybe_pull_cloud_state(cooldown_secs: float = 30.0):
+    """Refreshes local data/ files from cloud/main when queried locally outside CI."""
+    global _LAST_SYNC_TS
+    if os.getenv("GITHUB_ACTIONS") or not os.path.exists(os.path.join(BASE_DIR, ".git")):
+        return
+    now_m = time.monotonic()
+    if now_m - _LAST_SYNC_TS < cooldown_secs:
+        return
+    _LAST_SYNC_TS = now_m
+    try:
+        from src.utils.git_sync import git_sync_pull
+        git_sync_pull()
+    except Exception:
+        pass
+
 
 def get_ist_now() -> datetime:
     """Returns current datetime in Indian Standard Time (IST) as a timezone-naive datetime."""
     return (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).replace(tzinfo=None)
 
+
 def get_latest_spot_price(underlying: str = "NIFTY") -> float:
-    """Gets the latest recorded spot price from local candle datasets."""
+    """Gets the latest recorded spot or futures price from local candle datasets."""
+    u = underlying.upper()
     try:
-        fpath = BANKNIFTY_CANDLE_FILE if "BANK" in underlying.upper() else NIFTY_CANDLE_FILE
+        if "FUT" in u:
+            fpath = FUTURES_CANDLE_FILE if os.path.exists(FUTURES_CANDLE_FILE) else NIFTY_CANDLE_FILE
+        elif "BANK" in u:
+            fpath = BANKNIFTY_CANDLE_FILE
+        else:
+            fpath = NIFTY_CANDLE_FILE
         if os.path.exists(fpath):
             df = pd.read_csv(fpath)
             if not df.empty and "close" in df.columns:
                 return float(df["close"].iloc[-1])
     except Exception:
         pass
-    return 52200.0 if "BANK" in underlying.upper() else 25100.0
+    return 52200.0 if "BANK" in u else 25100.0
+
+
+def _read_csv_safe(path: str) -> pd.DataFrame:
+    if os.path.exists(path):
+        try:
+            return pd.read_csv(path)
+        except Exception:
+            pass
+    return pd.DataFrame()
+
+
+def _load_combined_ledger() -> pd.DataFrame:
+    """Loads Option and Futures trade journals merged chronologically for log/day views."""
+    frames = []
+    df_opt = _read_csv_safe(JOURNAL_CSV_FILE)
+    if not df_opt.empty and "date" in df_opt.columns:
+        d1 = df_opt.copy()
+        d1["_sort_date"] = d1["date"].astype(str)
+        d1["_sort_time"] = d1.get("entry_time", "").astype(str)
+        d1["_bucket"] = "OPT"
+        frames.append(d1)
+
+    df_fut = _read_csv_safe(FUTURES_JOURNAL_CSV_FILE)
+    if not df_fut.empty:
+        d2 = df_fut.copy()
+        d2["date"] = d2.get("exit_date", d2.get("date", "")).astype(str)
+        d2["leg"] = d2.get("direction", "")
+        d2["strike"] = d2.get("symbol", "NIFTYFUT")
+        d2["_sort_date"] = d2["date"].astype(str)
+        d2["_sort_time"] = d2.get("exit_time", "").astype(str)
+        d2["_bucket"] = "FUT"
+        frames.append(d2)
+
+    if not frames:
+        return pd.DataFrame()
+    df_all = pd.concat(frames, ignore_index=True)
+    df_all.sort_values(by=["_sort_date", "_sort_time"], inplace=True)
+    return df_all.reset_index(drop=True)
 
 def load_live_active_positions() -> dict:
     """Loads active positions currently in-flight from active_positions.json."""
@@ -69,21 +136,17 @@ def format_live_status_card(api=None) -> tuple[str, dict]:
 
     if not active_pos:
         today_str = str(ist_now.date())
-        today_trades_count = 0
-        today_net_pnl = 0.0
-        if os.path.exists(JOURNAL_CSV_FILE):
-            try:
-                df = pd.read_csv(JOURNAL_CSV_FILE)
-                if not df.empty and "date" in df.columns and "net_pnl" in df.columns:
-                    t_df = df[df["date"].astype(str) == today_str]
-                    today_trades_count = len(t_df)
-                    today_net_pnl = float(t_df["net_pnl"].sum())
-            except Exception:
-                pass
+        df_opt = _read_csv_safe(JOURNAL_CSV_FILE)
+        df_fut = _read_csv_safe(FUTURES_JOURNAL_CSV_FILE)
+        t_opt = df_opt[df_opt["date"].astype(str) == today_str] if (not df_opt.empty and "date" in df_opt.columns) else pd.DataFrame()
+        t_fut = df_fut[df_fut["date"].astype(str) == today_str] if (not df_fut.empty and "date" in df_fut.columns) else pd.DataFrame()
+
+        today_trades_count = len(t_opt) + len(t_fut)
+        today_net_pnl = (float(t_opt["net_pnl"].sum()) if not t_opt.empty else 0.0) + (float(t_fut["net_pnl"].sum()) if not t_fut.empty else 0.0)
 
         today_pnl_str = f"+₹{today_net_pnl:,.2f}" if today_net_pnl >= 0 else f"-₹{abs(today_net_pnl):,.2f}"
         today_perf_str = (
-            f"• Executed Trades: {today_trades_count}\n"
+            f"• Executed Trades Today: {today_trades_count} (Opt: {len(t_opt)}, Fut: {len(t_fut)})\n"
             f"• Realized Net PnL: *{today_pnl_str}*\n"
         ) if today_trades_count > 0 else "• Closed Trades Today: 0 (No completed exits yet)\n"
 
@@ -92,165 +155,169 @@ def format_live_status_card(api=None) -> tuple[str, dict]:
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"⏰ *Status Time:* {ist_now.strftime('%I:%M:%S %p')} IST\n"
             f"📅 *Date:* {ist_now.strftime('%A, %d-%b-%Y')}\n"
-            f"💼 *Capital Deployed:* ₹0.00 / ₹{config.INITIAL_CAPITAL:,.2f} Max\n"
+            f"💼 *Options Pool:* ₹0.00 / ₹{config.INITIAL_CAPITAL:,.2f}\n"
+            f"⚡ *Futures Pool:* Flat / ₹{config.FUTURES_INITIAL_CAPITAL:,.2f}\n"
             f"🛡️ *State:* `Standby & Monitoring Live Candles`\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"📈 *Today's Session So Far:*\n"
             f"{today_perf_str}"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"Bot is actively scanning 1-minute market candles across Quad-Strategy Core System:\n"
-            f"• Strategy 1: Nifty 15M Directional Breakout (ATM, SL -16%, TP +60%)\n"
-            f"• Strategy 2: BankNIFTY 15M Directional Breakout (OTM, SL -25%, TP +80%)\n"
-            f"• Strategy 3: Nifty Decoupled Asymmetric Strangle (DAS Compression & Expansion)\n"
-            f"• Strategy 4: Nifty 1M Pullback Scalper (ATM, SL -11.5%, TP +10%, Single-Loss Stop)\n\n"
+            f"Active Strategies Monitored:\n"
+            f"• Strategy 1: Nifty 15M Directional Breakout (ATM, SL -{int(config.S1_SL_PCT*100)}%, TP +{int(config.S1_TARGET_PCT*100)}%)\n"
+            f"• Strategy 2: BankNIFTY 15M Directional Breakout (OTM, SL -{int(config.S2_SL_PCT*100)}%, TP +{int(config.S2_TARGET_PCT*100)}%)\n"
+            f"• Strategy 3: Nifty 1M Pullback Scalper (Paper Only, SL -{config.S3_SL_PCT*100:.1f}%, TP +{int(config.S3_TARGET_PCT*100)}%)\n"
+            f"• Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, Overnight ON)\n\n"
             f"🔔 *Instant alert will fire the exact second a trade enters!*"
         )
         return msg, inline_kb
 
-    # Format active position
+    # Format active position(s)
     msg = (
-        f"🟢 *ACTIVE IN-FLIGHT POSITION DETECTED*\n"
+        f"🟢 *ACTIVE IN-FLIGHT POSITION(S) DETECTED*\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"⏰ *Check Time:* {ist_now.strftime('%I:%M:%S %p')} IST\n"
     )
 
     for s_key, pos in active_pos.items():
-        s_name = pos.get("strategy_name") or f"Strategy {s_key.upper()}"
-        is_banknifty = "bank" in s_name.lower() or any(k in str(s_key).lower() for k in ["s5", "s6", "s7", "s8", "bn"])
-        underlying = "BANKNIFTY" if is_banknifty else "NIFTY"
-        lot_size = 30 if is_banknifty else 65
-
+        is_fut = (s_key == "f1") or (pos.get("instrument_type") == "FUTURES")
+        s_name = pos.get("strategy_name") or (config.F1_STRATEGY_NAME if is_fut else f"Strategy {s_key.upper()}")
         entry_t_str = str(pos.get("entry_time", ""))
         cost = float(pos.get("cost", 0.0))
-        entry_tot = float(pos.get("entry_tot", pos.get("entry_p", 0.0)))
+
+        # Elapsed time formatting
+        elapsed_str = "Recent"
+        try:
+            if entry_t_str:
+                e_dt = datetime.fromisoformat(entry_t_str.replace("Z", ""))
+                mins = max(0, int((ist_now.replace(tzinfo=None) - e_dt.replace(tzinfo=None)).total_seconds() / 60.0))
+                if mins >= 1440:
+                    elapsed_str = f"{mins // 1440}d {(mins % 1440) // 60}h"
+                elif mins >= 60:
+                    elapsed_str = f"{mins // 60}h {mins % 60}m"
+                else:
+                    elapsed_str = f"{mins} mins"
+        except Exception:
+            pass
+
+        if is_fut:
+            direction = str(pos.get("direction", pos.get("opt_type", "LONG"))).upper()
+            sym_str = str(pos.get("symbol") or pos.get("strike") or "NIFTYFUT")
+            qty = int(pos.get("lot_size", config.LOT_SIZE)) * int(pos.get("lots", config.FUTURES_LOTS))
+            entry_p = float(pos.get("entry_p", 0.0))
+            sl_p = float(pos.get("sl_p", 0.0))
+            cur_p = None
+            c_fut = pos.get("contract")
+            if api and c_fut and isinstance(c_fut, dict) and c_fut.get("token"):
+                try:
+                    ltp_res = api.ltpData(c_fut.get("exch_seg", "NFO"), c_fut.get("symbol", sym_str), str(c_fut["token"]))
+                    if ltp_res and ltp_res.get("status") and ltp_res.get("data") and float(ltp_res["data"].get("ltp", 0)) > 0:
+                        cur_p = round(float(ltp_res["data"]["ltp"]), 2)
+                except Exception:
+                    pass
+            if cur_p is None:
+                cur_p = get_latest_spot_price("FUT")
+
+            pts = (cur_p - entry_p) if direction == "LONG" else (entry_p - cur_p)
+            unrealized_pnl = round(pts * qty, 2)
+            p_emoji = "🟢" if unrealized_pnl >= 0 else "🔴"
+            pnl_str = f"+₹{unrealized_pnl:,.2f}" if unrealized_pnl >= 0 else f"-₹{abs(unrealized_pnl):,.2f}"
+
+            msg += (
+                f"⚡ *Strategy:* `{s_name}`\n"
+                f"🎯 *Contract:* `{sym_str}` (`{direction}` · {qty} Qty)\n"
+                f"⏰ *Entry Time:* `{entry_t_str}` ({elapsed_str} in-flight 🌙)\n"
+                f"💵 *Price:* Entry ₹{entry_p:,.2f} → Live ₹{cur_p:,.2f} ({pts:+.2f} pts)\n"
+                f"{p_emoji} *LIVE UNREALIZED MTM:* *{pnl_str}*\n"
+                f"🛑 *ATR Stop Loss:* ₹{sl_p:,.2f} | 🔄 *Exit:* `Opposite 15m SMA 10/30 Cross`\n"
+                f"💰 *Margin:* ~₹{cost:,.0f} (Futures Pool: ₹{config.FUTURES_INITIAL_CAPITAL:,.0f})\n"
+                f"📡 *Feed:* `{pos.get('data_feed', 'Angel One Real Futures')}`\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            )
+            continue
+
+        is_banknifty = "bank" in s_name.lower() or s_key == "s2"
+        underlying = "BANKNIFTY" if is_banknifty else "NIFTY"
+        lot_size = config.BANKNIFTY_LOT_SIZE if is_banknifty else config.LOT_SIZE
         spot_entry = float(pos.get("spot_entry", 0.0))
         cur_spot = get_latest_spot_price(underlying)
         if spot_entry == 0.0:
             spot_entry = cur_spot
         spot_diff = cur_spot - spot_entry
 
-        # Elapsed minutes
-        elapsed_str = "Recent"
-        try:
-            if "entry_time" in pos and pos["entry_time"]:
-                e_dt = datetime.fromisoformat(str(pos["entry_time"]).replace("Z", ""))
-                mins = int((ist_now.replace(tzinfo=None) - e_dt.replace(tzinfo=None)).total_seconds() / 60.0)
-                elapsed_str = f"{mins} mins"
-        except Exception:
-            pass
+        sym_str = pos.get("strike") or pos.get("symbol") or ""
+        p_val = float(pos.get("entry_p", 0.0))
+        leg_type = str(pos.get("opt_type", "CE")).upper()
+        default_tp = (
+            1.0 + config.S1_TARGET_PCT if "Strategy 1" in s_name else
+            (1.0 + config.S2_TARGET_PCT if "Strategy 2" in s_name else 1.0 + config.S3_TARGET_PCT)
+        )
+        default_sl = (
+            1.0 - config.S1_SL_PCT if "Strategy 1" in s_name else
+            (1.0 - config.S2_SL_PCT if "Strategy 2" in s_name else 1.0 - config.S3_SL_PCT)
+        )
+        tgt_p = float(pos.get("target_p", p_val * default_tp))
+        sl_p = float(pos.get("sl_p", pos.get("stop_p", p_val * default_sl)))
 
-        ce_sym = pos.get("ce_symbol") or (f"{pos.get('ce_strike', '')}CE" if pos.get("ce_strike") else "")
-        pe_sym = pos.get("pe_symbol") or (f"{pos.get('pe_strike', '')}PE" if pos.get("pe_strike") else "")
-        sym_str = pos.get("strike") or pos.get("symbol") or f"{ce_sym} + {pe_sym}"
+        cur_p = None
+        c_opt = pos.get("contract")
+        if api and c_opt and isinstance(c_opt, dict) and c_opt.get("token"):
+            try:
+                ltp_res = api.ltpData(c_opt.get("exch_seg", "NFO"), c_opt.get("symbol", sym_str), str(c_opt["token"]))
+                if ltp_res and ltp_res.get("status") and ltp_res.get("data") and float(ltp_res["data"].get("ltp", 0)) > 0:
+                    cur_p = round(float(ltp_res["data"]["ltp"]), 2)
+            except Exception:
+                pass
 
-        # Calculate estimated live unrealized PnL
-        if "ce_entry" in pos and "pe_entry" in pos:
-            ce_p = float(pos.get("ce_entry", 0.0))
-            pe_p = float(pos.get("pe_entry", 0.0))
-            ce_tgt = float(pos.get("ce_tgt", ce_p * 2.0))
-            ce_sl = float(pos.get("ce_sl", ce_p * 0.85))
-            pe_tgt = float(pos.get("pe_tgt", pe_p * 2.0))
-            pe_sl = float(pos.get("pe_sl", pe_p * 0.85))
-            ce_status = "Exited" if pos.get("ce_exited") else "Active"
-            pe_status = "Exited" if pos.get("pe_exited") else "Active"
+        if cur_p is None:
+            mult = 0.55 if leg_type == "CE" else -0.55
+            cur_p = max(0.5, round(p_val + (spot_diff * mult), 2))
+        unrealized_pnl = round((cur_p - p_val) * lot_size, 2)
+        unrealized_pct = round(((cur_p - p_val) / max(0.1, p_val)) * 100.0, 1)
 
-            ce_est = float(pos["ce_exit_p"]) if pos.get("ce_exited") and pos.get("ce_exit_p") else max(0.5, round(ce_p + (spot_diff * 0.45), 2))
-            pe_est = float(pos["pe_exit_p"]) if pos.get("pe_exited") and pos.get("pe_exit_p") else max(0.5, round(pe_p - (spot_diff * 0.45), 2))
-            cur_tot = ce_est + pe_est
-            unrealized_pnl = round(((ce_est - ce_p) + (pe_est - pe_p)) * lot_size, 2)
-            unrealized_pct = round(((cur_tot - entry_tot) / max(0.1, entry_tot)) * 100.0, 1)
+        p_emoji = "🟢" if unrealized_pnl >= 0 else "🔴"
+        pnl_str = f"+₹{unrealized_pnl:,.2f}" if unrealized_pnl >= 0 else f"-₹{abs(unrealized_pnl):,.2f}"
+        pct_str = f"+{unrealized_pct:.1f}%" if unrealized_pct >= 0 else f"{unrealized_pct:.1f}%"
+        paper_badge = " *(Paper Only)*" if s_key == "s3" else ""
 
-            p_emoji = "🟢" if unrealized_pnl >= 0 else "🔴"
-            pnl_str = f"+₹{unrealized_pnl:,.2f}" if unrealized_pnl >= 0 else f"-₹{abs(unrealized_pnl):,.2f}"
-            pct_str = f"+{unrealized_pct:.1f}%" if unrealized_pct >= 0 else f"{unrealized_pct:.1f}%"
-
-            msg += (
-                f"📊 *Strategy:* `{s_name}`\n"
-                f"🎯 *Contract(s):* `{sym_str}`\n"
-                f"⏰ *Entry Time:* `{entry_t_str}` ({elapsed_str} in-flight)\n"
-                f"📍 *Spot:* Entry `{spot_entry:.2f}` → Live `{cur_spot:.2f}` ({spot_diff:+.2f} pts)\n"
-                f"💰 *Capital Used:* *₹{cost:,.2f}* (1 Lot | Limit: ₹{config.MAX_CAPITAL_PER_TRADE:,.0f})\n"
-                f"💵 *Combined Premium:* Entry ₹{entry_tot:.2f} → Cur ₹{cur_tot:.2f}\n"
-                f"{p_emoji} *LIVE UNREALIZED PnL:* *{pnl_str}* ({pct_str})\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"🟢 *CALL Leg ({ce_status}):* `{ce_sym}`\n"
-                f"   • Entry: ₹{ce_p:.2f} | Cur: ₹{ce_est:.2f} | Tgt (+100%): ₹{ce_tgt:.2f} | SL (-15%): ₹{ce_sl:.2f}\n"
-                f"🔴 *PUT Leg ({pe_status}):* `{pe_sym}`\n"
-                f"   • Entry: ₹{pe_p:.2f} | Cur: ₹{pe_est:.2f} | Tgt (+100%): ₹{pe_tgt:.2f} | SL (-15%): ₹{pe_sl:.2f}\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            )
-        else:
-            p_val = float(pos.get("entry_p", 0.0))
-            leg_type = str(pos.get("opt_type", "CE")).upper()
-            tgt_p = float(pos.get("target_p", p_val * (1.60 if "Strategy 1" in s_name else 1.80)))
-            sl_p = float(pos.get("sl_p", pos.get("stop_p", p_val * (0.84 if "Strategy 1" in s_name else 0.75))))
-
-            cur_p = None
-            c_opt = pos.get("contract")
-            if api and c_opt and isinstance(c_opt, dict) and c_opt.get("token"):
-                try:
-                    ltp_res = api.ltpData(c_opt.get("exch_seg", "NFO"), c_opt.get("symbol", sym_str), str(c_opt["token"]))
-                    if ltp_res and ltp_res.get("status") and ltp_res.get("data") and float(ltp_res["data"].get("ltp", 0)) > 0:
-                        cur_p = round(float(ltp_res["data"]["ltp"]), 2)
-                except Exception:
-                    pass
-
-            if cur_p is None:
-                mult = 0.55 if leg_type == "CE" else -0.55
-                cur_p = max(0.5, round(p_val + (spot_diff * mult), 2))
-            unrealized_pnl = round((cur_p - p_val) * lot_size, 2)
-            unrealized_pct = round(((cur_p - p_val) / max(0.1, p_val)) * 100.0, 1)
-
-            p_emoji = "🟢" if unrealized_pnl >= 0 else "🔴"
-            pnl_str = f"+₹{unrealized_pnl:,.2f}" if unrealized_pnl >= 0 else f"-₹{abs(unrealized_pnl):,.2f}"
-            pct_str = f"+{unrealized_pct:.1f}%" if unrealized_pct >= 0 else f"{unrealized_pct:.1f}%"
-
-            msg += (
-                f"📊 *Strategy:* `{s_name}`\n"
-                f"🎯 *Contract:* `{sym_str}`\n"
-                f"⏰ *Entry Time:* `{entry_t_str}` ({elapsed_str} in-flight)\n"
-                f"📍 *Spot:* Entry `{spot_entry:.2f}` → Live `{cur_spot:.2f}` ({spot_diff:+.2f} pts)\n"
-                f"💰 *Capital Used:* *₹{cost:,.2f}* (1 Lot | Limit: ₹{config.MAX_CAPITAL_PER_TRADE:,.0f})\n"
-                f"💵 *Premium:* Entry ₹{p_val:.2f} → Cur ₹{cur_p:.2f}\n"
-                f"{p_emoji} *LIVE UNREALIZED PnL:* *{pnl_str}* ({pct_str})\n"
-                f"🎯 *Target Price:* ₹{tgt_p:.2f} | 🛑 *Stop Loss:* ₹{sl_p:.2f}\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            )
-
-        feed = pos.get("data_feed", "Angel One Real Traded")
         msg += (
-            f"🛡️ *Risk Management:* Decoupled SL & Profit Protection Active\n"
-            f"📡 *Feed:* `{feed}`\n"
+            f"📊 *Strategy:* `{s_name}`{paper_badge}\n"
+            f"🎯 *Contract:* `{sym_str}`\n"
+            f"⏰ *Entry Time:* `{entry_t_str}` ({elapsed_str} in-flight)\n"
+            f"📍 *Spot:* Entry `{spot_entry:.2f}` → Live `{cur_spot:.2f}` ({spot_diff:+.2f} pts)\n"
+            f"💰 *Capital Used:* *₹{cost:,.2f}* (1 Lot | Cap: ₹{config.MAX_CAPITAL_PER_TRADE:,.0f})\n"
+            f"💵 *Premium:* Entry ₹{p_val:.2f} → Cur ₹{cur_p:.2f}\n"
+            f"{p_emoji} *LIVE UNREALIZED PnL:* *{pnl_str}* ({pct_str})\n"
+            f"🎯 *Target:* ₹{tgt_p:.2f} | 🛑 *SL:* ₹{sl_p:.2f}\n"
+            f"📡 *Feed:* `{pos.get('data_feed', 'Angel One Real Traded')}`\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
         )
 
     return msg, inline_kb
 
+
 def format_today_trades_card() -> tuple[str, dict]:
-    """Generates today's executed trades report."""
+    """Generates today's executed trades report across Options and Futures."""
     ist_now = get_ist_now()
     today_str = str(ist_now.date())
     inline_kb = get_inline_status_markup()
 
-    if not os.path.exists(JOURNAL_CSV_FILE):
-        return f"ℹ️ *No trade journal found yet.*", inline_kb
+    df_all = _load_combined_ledger()
+    if df_all.empty or "date" not in df_all.columns:
+        return (
+            f"📜 *TODAY'S TRADE SUMMARY: {ist_now.strftime('%A, %d-%b-%Y')}*\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"ℹ️ *No closed trades executed yet today.*",
+            inline_kb,
+        )
 
-    try:
-        df = pd.read_csv(JOURNAL_CSV_FILE)
-    except Exception as e:
-        return f"[WARN] Failed to read trade journal: {e}", inline_kb
-
-    if df.empty or "date" not in df.columns:
-        return f"ℹ️ *No trades recorded in journal yet.*", inline_kb
-
-    today_trades = df[df["date"].astype(str) == today_str]
-
+    today_trades = df_all[df_all["date"].astype(str) == today_str]
     if today_trades.empty:
         msg = (
             f"📜 *TODAY'S TRADE SUMMARY: {ist_now.strftime('%A, %d-%b-%Y')}*\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"ℹ️ *No closed trades executed yet today.*\n\n"
-            f"Bot is monitoring live candles during market hours (09:15 to 15:12 IST).\n"
-            f"Tap *'📊 Live Status & PnL'* to check current active open positions."
+            f"Bot is monitoring live candles during market hours (09:15 to 15:05 IST).\n"
+            f"Tap *'📊 Live Status & PnL'* to check active open Options or Overnight Futures."
         )
         return msg, inline_kb
 
@@ -266,10 +333,10 @@ def format_today_trades_card() -> tuple[str, dict]:
     msg = (
         f"📜 *TODAY'S TRADE SUMMARY: {ist_now.strftime('%A, %d-%b-%Y')}*\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"🔢 *Total Executed Trades:* {count} ({wins} Wins / {losses} Losses)\n"
+        f"🔢 *Total Closed Trades:* {count} ({wins} Wins / {losses} Losses)\n"
         f"💵 *Gross PnL:* {g_str}\n"
-        f"📉 *Charges & Brokerage:* ₹{charges:,.2f}\n"
-        f"💎 *TODAY'S NET PnL:* *{n_str}*\n"
+        f"📉 *Charges & Taxes:* ₹{charges:,.2f}\n"
+        f"💎 *TODAY'S COMBINED NET:* *{n_str}*\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"*Executed Trades Breakdown:*\n"
     )
@@ -279,54 +346,65 @@ def format_today_trades_card() -> tuple[str, dict]:
         tr_sign = "+" if tr_net > 0 else ""
         tr_emoji = "🟢" if tr_net > 0 else "🔴"
         s_name = str(r.get("strategy", ""))
-        strike_str = str(r.get("strike", ""))
+        strike_str = str(r.get("strike", r.get("symbol", "")))
         entry_t = str(r.get("entry_time", ""))
         exit_t = str(r.get("exit_time", ""))
         reason = str(r.get("exit_reason", ""))
+        e_pfx = f"{r.get('entry_date')} " if r.get("_bucket") == "FUT" and r.get("entry_date") else ""
 
         msg += (
             f"{tr_emoji} *Trade {i}:* `{s_name}`\n"
-            f"   • Strikes: `{strike_str}`\n"
-            f"   • Time: {entry_t} → {exit_t}\n"
+            f"   • Contract: `{strike_str}` ({r.get('leg', '')})\n"
+            f"   • Time: {e_pfx}{entry_t} → {exit_t}\n"
             f"   • Net PnL: *{tr_sign}₹{tr_net:,.2f}* ({reason})\n"
         )
 
     return msg, inline_kb
 
+
 def format_portfolio_summary_card() -> tuple[str, dict]:
-    """Generates complete cumulative portfolio balance report."""
+    """Generates cumulative portfolio balance report separately for Options and Futures pools."""
     inline_kb = get_inline_status_markup()
-    if not os.path.exists(JOURNAL_CSV_FILE):
-        return "ℹ️ *No trade journal found yet.*", inline_kb
+    df_opt = _read_csv_safe(JOURNAL_CSV_FILE)
+    df_fut = _read_csv_safe(FUTURES_JOURNAL_CSV_FILE)
 
-    try:
-        df = pd.read_csv(JOURNAL_CSV_FILE)
-    except Exception as e:
-        return f"[WARN] Failed to read trade journal: {e}", inline_kb
-
-    tot_trades = len(df)
-    tot_pnl = float(df["net_pnl"].sum()) if not df.empty and "net_pnl" in df.columns else 0.0
-    wins = len(df[df["net_pnl"] > 0]) if not df.empty and "net_pnl" in df.columns else 0
-    losses = len(df[df["net_pnl"] <= 0]) if not df.empty and "net_pnl" in df.columns else 0
+    tot_trades = len(df_opt)
+    tot_pnl = float(df_opt["net_pnl"].sum()) if not df_opt.empty and "net_pnl" in df_opt.columns else 0.0
+    wins = len(df_opt[df_opt["net_pnl"] > 0]) if not df_opt.empty and "net_pnl" in df_opt.columns else 0
+    losses = len(df_opt[df_opt["net_pnl"] <= 0]) if not df_opt.empty and "net_pnl" in df_opt.columns else 0
     wr = (wins / tot_trades * 100.0) if tot_trades > 0 else 0.0
     current_bal = round(config.INITIAL_CAPITAL + tot_pnl, 2)
     ret_pct = ((current_bal - config.INITIAL_CAPITAL) / config.INITIAL_CAPITAL) * 100.0
     pnl_str = f"+₹{tot_pnl:,.2f}" if tot_pnl >= 0 else f"-₹{abs(tot_pnl):,.2f}"
     ret_str = f"+{ret_pct:.1f}%" if ret_pct >= 0 else f"{ret_pct:.1f}%"
 
+    f_trades = len(df_fut)
+    f_pnl = float(df_fut["net_pnl"].sum()) if not df_fut.empty and "net_pnl" in df_fut.columns else 0.0
+    f_wins = len(df_fut[df_fut["net_pnl"] > 0]) if not df_fut.empty and "net_pnl" in df_fut.columns else 0
+    f_losses = len(df_fut[df_fut["net_pnl"] <= 0]) if not df_fut.empty and "net_pnl" in df_fut.columns else 0
+    f_wr = (f_wins / f_trades * 100.0) if f_trades > 0 else 0.0
+    f_bal = round(config.FUTURES_INITIAL_CAPITAL + f_pnl, 2)
+    f_ret_pct = ((f_bal - config.FUTURES_INITIAL_CAPITAL) / config.FUTURES_INITIAL_CAPITAL) * 100.0
+    f_pnl_str = f"+₹{f_pnl:,.2f}" if f_pnl >= 0 else f"-₹{abs(f_pnl):,.2f}"
+    f_ret_str = f"+{f_ret_pct:.1f}%" if f_ret_pct >= 0 else f"{f_ret_pct:.1f}%"
+
     msg = (
-        f"💼 *PORTFOLIO ACCOUNT BALANCE & PERFORMANCE*\n"
+        f"💼 *PORTFOLIO ACCOUNT BALANCES*\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"🏦 *Starting Capital:* INR {config.INITIAL_CAPITAL:,.2f}\n"
-        f"💎 *Cumulative Net PnL:* *{pnl_str}*\n"
-        f"💰 *CURRENT ACCOUNT BALANCE:* *₹{current_bal:,.2f}* ({ret_str} Return)\n"
+        f"📊 *OPTIONS CORE (S1, S2, S3 Paper-Only):*\n"
+        f"   • Starting Capital: INR {config.INITIAL_CAPITAL:,.2f}\n"
+        f"   • Cumulative Net PnL: *{pnl_str}*\n"
+        f"   • Current Balance: *₹{current_bal:,.2f}* ({ret_str})\n"
+        f"   • Trades: {tot_trades} | WR: *{wr:.1f}%* ({wins}W/{losses}L)\n"
+        f"   • Max Cap/Trade: ₹{config.MAX_CAPITAL_PER_TRADE:,.0f}\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"📊 *Historical Metrics:*\n"
-        f"   • Total Trades Taken: {tot_trades}\n"
-        f"   • Win Rate: *{wr:.1f}%* ({wins} Wins / {losses} Losses)\n"
-        f"   • Max Trade Capital Limit: *₹{config.MAX_CAPITAL_PER_TRADE:,.0f} strictly enforced*\n"
+        f"⚡ *FUTURES TREND F1 (15m SMA 10/30 · Overnight ON):*\n"
+        f"   • Futures Pool: INR {config.FUTURES_INITIAL_CAPITAL:,.2f}\n"
+        f"   • Cumulative Net PnL: *{f_pnl_str}*\n"
+        f"   • Current Balance: *₹{f_bal:,.2f}* ({f_ret_str})\n"
+        f"   • Closed Trades: {f_trades} | WR: *{f_wr:.1f}%* ({f_wins}W/{f_losses}L)\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"🤖 *Live Bot Engine:* Active & Synchronized with GitHub Journal"
+        f"🤖 *Sync Status:* Live & Synchronized with GitHub Journals"
     )
     return msg, inline_kb
 
@@ -336,14 +414,7 @@ def format_journal_paginated_card(page: int = 1, page_size: int = 6) -> tuple[st
     Shows trades sorted newest-first, with interactive inline navigation buttons.
     """
     default_kb = get_inline_status_markup()
-    if not os.path.exists(JOURNAL_CSV_FILE):
-        return "ℹ️ *No trade journal found yet.*", default_kb
-
-    try:
-        df = pd.read_csv(JOURNAL_CSV_FILE)
-    except Exception as e:
-        return f"[WARN] Failed to read trade journal: {e}", default_kb
-
+    df = _load_combined_ledger()
     if df.empty:
         return "ℹ️ *No closed trades logged yet.*", default_kb
 
@@ -363,11 +434,16 @@ def format_journal_paginated_card(page: int = 1, page_size: int = 6) -> tuple[st
     end_idx = min(start_idx + page_size, tot_trades)
     page_trades = df_rev.iloc[start_idx:end_idx]
 
+    df_opt = _read_csv_safe(JOURNAL_CSV_FILE)
+    df_fut = _read_csv_safe(FUTURES_JOURNAL_CSV_FILE)
+    opt_pnl = float(df_opt["net_pnl"].sum()) if not df_opt.empty and "net_pnl" in df_opt.columns else 0.0
+    fut_pnl = float(df_fut["net_pnl"].sum()) if not df_fut.empty and "net_pnl" in df_fut.columns else 0.0
+
     msg = (
-        f"📖 *MULTI-INDEX TRADE JOURNAL (Page {page} of {tot_pages})*\n"
+        f"📖 *OPTIONS + FUTURES JOURNAL (Page {page} of {tot_pages})*\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"🔢 *Total Trades:* {tot_trades} | Win Rate: *{wr:.1f}%* ({wins}W / {losses}L)\n"
-        f"💎 *Cumulative Net PnL:* *{cum_pnl_str}* (Starting: ₹{config.INITIAL_CAPITAL:,.0f})\n"
+        f"📊 *Options PnL:* *₹{opt_pnl:+,.2f}* | ⚡ *Futures PnL:* *₹{fut_pnl:+,.2f}*\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"*Trade Logs (Showing #{tot_trades - start_idx} to #{tot_trades - end_idx + 1}):*\n\n"
     )
@@ -424,37 +500,29 @@ def format_journal_recent_card(page: int = 1) -> tuple[str, dict]:
 
 def send_all_trade_logs(chat_id: str):
     """Sends the complete trade journal history to the user in clean sequential message batches."""
-    if not os.path.exists(JOURNAL_CSV_FILE):
-        reply_telegram_message(chat_id, "ℹ️ *No trade journal found yet.*")
-        return
-
-    try:
-        df = pd.read_csv(JOURNAL_CSV_FILE)
-    except Exception as e:
-        reply_telegram_message(chat_id, f"[WARN] Failed to read trade journal: {e}")
-        return
-
+    df = _load_combined_ledger()
     if df.empty:
         reply_telegram_message(chat_id, "ℹ️ *No trades logged yet.*")
         return
 
+    df_opt = _read_csv_safe(JOURNAL_CSV_FILE)
+    df_fut = _read_csv_safe(FUTURES_JOURNAL_CSV_FILE)
+    opt_pnl = float(df_opt["net_pnl"].sum()) if not df_opt.empty and "net_pnl" in df_opt.columns else 0.0
+    fut_pnl = float(df_fut["net_pnl"].sum()) if not df_fut.empty and "net_pnl" in df_fut.columns else 0.0
     tot_trades = len(df)
-    tot_pnl = float(df["net_pnl"].sum()) if "net_pnl" in df.columns else 0.0
     wins = len(df[df["net_pnl"] > 0]) if "net_pnl" in df.columns else 0
     losses = len(df[df["net_pnl"] <= 0]) if "net_pnl" in df.columns else 0
     wr = (wins / tot_trades * 100.0) if tot_trades > 0 else 0.0
-    cum_pnl_str = f"+₹{tot_pnl:,.2f}" if tot_pnl >= 0 else f"-₹{abs(tot_pnl):,.2f}"
-    current_bal = round(config.INITIAL_CAPITAL + tot_pnl, 2)
-    ret_pct = ((current_bal - config.INITIAL_CAPITAL) / config.INITIAL_CAPITAL) * 100.0
-    ret_sign = "+" if ret_pct >= 0 else ""
+    opt_bal = round(config.INITIAL_CAPITAL + opt_pnl, 2)
+    fut_bal = round(config.FUTURES_INITIAL_CAPITAL + fut_pnl, 2)
 
     intro_msg = (
         f"📑 *COMPLETE MULTI-INDEX TRADE JOURNAL LOGS*\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"🔢 *Total Trades Taken:* {tot_trades}\n"
+        f"🔢 *Total Trades Taken:* {tot_trades} (Opt: {len(df_opt)}, Fut: {len(df_fut)})\n"
         f"🎯 *Win Rate:* *{wr:.1f}%* ({wins} Wins / {losses} Losses)\n"
-        f"💎 *Cumulative Net PnL:* *{cum_pnl_str}*\n"
-        f"💰 *Current Capital Balance:* *₹{current_bal:,.2f}* ({ret_sign}{ret_pct:.1f}%)\n"
+        f"📊 *Options Net PnL:* *₹{opt_pnl:+,.2f}* (Bal: ₹{opt_bal:,.2f})\n"
+        f"⚡ *Futures Net PnL:* *₹{fut_pnl:+,.2f}* (Bal: ₹{fut_bal:,.2f})\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"⬇️ *Sending all {tot_trades} executed trades chronologically below:*"
     )
@@ -497,32 +565,30 @@ def send_all_trade_logs(chat_id: str):
     send_journal_files(chat_id)
 
 def send_journal_files(chat_id: str):
-    """Sends the actual trade_journal.md and trade_journal.csv files directly to the chat."""
+    """Sends trade_journal.md, trade_journal.csv, and futures_journal.csv directly to chat."""
     sent_any = False
     if os.path.exists(JOURNAL_MD_FILE):
-        caption = "📄 *Complete Multi-Index Markdown Trade Journal*\nContains live active positions, performance table, and full trade ledger."
+        caption = "📄 *Complete Options + Futures Markdown Trade Journal*\nContains live active positions, both pools, and full trade ledger."
         if reply_telegram_document(chat_id, JOURNAL_MD_FILE, caption=caption):
             sent_any = True
     time.sleep(0.4)
     if os.path.exists(JOURNAL_CSV_FILE):
-        caption = "📊 *Raw Trade Ledger (CSV)*\nReady for Excel, Google Sheets, or custom data analytics."
+        caption = "📊 *Options Trade Ledger (CSV)*\nReady for Excel, Google Sheets, or custom analytics."
         if reply_telegram_document(chat_id, JOURNAL_CSV_FILE, caption=caption):
+            sent_any = True
+    time.sleep(0.4)
+    if os.path.exists(FUTURES_JOURNAL_CSV_FILE):
+        caption = "⚡ *Futures F1 Trade Ledger (CSV)*\nNIFTY 15M SMA 10/30 Overnight Futures trades."
+        if reply_telegram_document(chat_id, FUTURES_JOURNAL_CSV_FILE, caption=caption):
             sent_any = True
 
     if not sent_any:
         reply_telegram_message(chat_id, "ℹ️ *Journal files not found on disk yet.*")
 
 def format_day_trades_card(query_date_str: str) -> tuple[str, dict]:
-    """Generates a detailed trade log card for a specific date."""
+    """Generates a detailed trade log card for a specific date across Options & Futures."""
     inline_kb = get_inline_status_markup()
-    if not os.path.exists(JOURNAL_CSV_FILE):
-        return "ℹ️ *No trade journal found yet.*", inline_kb
-
-    try:
-        df = pd.read_csv(JOURNAL_CSV_FILE)
-    except Exception as e:
-        return f"[WARN] Failed to read trade journal: {e}", inline_kb
-
+    df = _load_combined_ledger()
     if df.empty or "date" not in df.columns:
         return "ℹ️ *No trades found.*", inline_kb
 
@@ -708,6 +774,7 @@ def handle_incoming_update(update: dict, api=None):
             return
 
         answer_callback_query(cb_id, text="Updating status...")
+        _maybe_pull_cloud_state()
 
         text, markup = "", None
         if cb_data in ["status", "refresh"]:
@@ -757,6 +824,7 @@ def handle_incoming_update(update: dict, api=None):
             return
 
         cmd = text_raw.lower()
+        _maybe_pull_cloud_state()
 
         if any(cmd.startswith(x) for x in ["/status", "/pnl", "status", "pnl", "📊 live status & pnl", "📊"]):
             resp, markup = format_live_status_card(api=api)
@@ -818,7 +886,7 @@ def handle_incoming_update(update: dict, api=None):
                 f"• *📑 All Trade Logs* (`/alltrades`, `/fulllog`)\n"
                 f"  Sends the entire complete trade journal directly into Telegram.\n\n"
                 f"• *📥 Download Journal Files* (`/download`, `/export`)\n"
-                f"  Sends `trade_journal.md` and `trade_journal.csv` files to your device.\n\n"
+                f"  Sends `trade_journal.md`, `trade_journal.csv`, and `futures_journal.csv` to your device.\n\n"
                 f"• *📅 Specific Day Trades* (`/day YYYY-MM-DD`)\n"
                 f"  View all trades for any date (e.g. `/day today`, `/day 2026-10-15`).\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━\n"

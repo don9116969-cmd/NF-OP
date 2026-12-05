@@ -57,6 +57,65 @@ def ensure_scrip_master(max_age_hours: int = 168, name: str = "NIFTY") -> list:
 
 _EXP_MAP_CACHE = {}
 _LOOKUP_CACHE = {}
+_FUT_SCRIP_CACHE = {}
+
+
+def ensure_futures_scrip_master(name: str = "NIFTY", max_age_hours: int = 168) -> list:
+    """Loads and caches sorted FUTIDX futures contracts for the given underlying from Angel One Scrip Master."""
+    global _FUT_SCRIP_CACHE
+    target_name = name.upper()
+    if target_name in _FUT_SCRIP_CACHE:
+        return _FUT_SCRIP_CACHE[target_name]
+
+    # Ensure scrip master file exists and is fresh via ensure_scrip_master
+    ensure_scrip_master(max_age_hours=max_age_hours, name=target_name)
+    if not os.path.exists(SCRIP_MASTER_PATH):
+        return []
+
+    try:
+        with open(SCRIP_MASTER_PATH, "r", encoding="utf-8") as f:
+            master = json.load(f)
+    except Exception:
+        return []
+
+    contracts = []
+    for d in master:
+        if d.get("name") == target_name and d.get("instrumenttype") == "FUTIDX":
+            exp_str = d.get("expiry", "")
+            try:
+                exp_dt = datetime.datetime.strptime(exp_str, "%d%b%Y").date()
+            except Exception:
+                continue
+            contracts.append({
+                "token": str(d["token"]),
+                "symbol": str(d["symbol"]),
+                "expiry": exp_str,
+                "expiry_date": exp_dt,
+                "exch_seg": d.get("exch_seg", "NFO"),
+                "lotsize": int(d.get("lotsize", 65 if target_name == "NIFTY" else 30)),
+                "instrumenttype": "FUTIDX",
+            })
+
+    contracts.sort(key=lambda c: c["expiry_date"])
+    _FUT_SCRIP_CACHE[target_name] = contracts
+    return contracts
+
+
+def get_active_futures_contract(
+    target_date: datetime.date,
+    underlying: str = "NIFTY",
+    exclude_expiry_today: bool = False,
+) -> dict:
+    """Returns the front-month active FUTIDX contract on or after target_date (skipping today if rolling over)."""
+    contracts = ensure_futures_scrip_master(name=underlying)
+    for c in contracts:
+        exp_dt = c["expiry_date"]
+        if exclude_expiry_today and exp_dt <= target_date:
+            continue
+        if not exclude_expiry_today and exp_dt < target_date:
+            continue
+        return dict(c)
+    return None
 
 def _init_lookup_cache(underlying: str):
     global _EXP_MAP_CACHE, _LOOKUP_CACHE
