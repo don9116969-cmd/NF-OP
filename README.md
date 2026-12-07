@@ -1,4 +1,4 @@
-# 🚀 Multi-Index Options (S1–S3) & NIFTY Futures (F1) Trading Bot
+# 🚀 Multi-Index Options (S1–S2) & NIFTY Futures (F1) Trading Bot
 
 Production algorithmic paper-trading and execution system for NSE derivatives. Built for SmartAPI real-time feeds, automated GitHub Actions scheduling, deterministic Telegram notifications, and strict Options vs Futures capital isolation.
 
@@ -14,31 +14,25 @@ The system operates across **two isolated capital pools**:
    │        (<= INR 9,500 Cap / Trade)        │        │          (1 Lot NIFTY FUT · ON)          │
    └───────────┬───────────────┬──────────────┘        └────────────────────┬─────────────────────┘
                │               │                                            │
-       ┌───────┴───┐   ┌───────┴───┐   ┌───────────┐                        ▼
-       │ STRATEGY 1│   │ STRATEGY 2│   │STRATEGY 3 │                ┌───────────────┐
-       │ Nifty 15M │   │BankNifty15│   │ Nifty 1M  │                │  FUTURES F1   │
-       │ Breakout  │   │ Breakout  │   │  Scalper  │                │ Nifty 15M SMA │
-       └─────┬─────┘   └─────┬─────┘   │(PaperOnly)│                │ 10/30 + ATR   │
-             │               │         └─────┬─────┘                └───────┬───────┘
-       ATM Call/Put    OTM Call/Put          │                              │
-       SL: -14.0%      SL: -25.0%      ATM Call/Put                 LONG / SHORT FUT
-       TP: +60.0%      TP: +80.0%      SL: -11.5% / TP: +10%        2.0x ATR SL · Reversal
-       Cutoff 13:00    Cutoff 13:00    Single-Loss Kill Switch      Overnight: ON
+       ┌───────┴───┐   ┌───────┴───┐                                        ▼
+       │ STRATEGY 1│   │ STRATEGY 2│                                ┌───────────────┐
+       │BankNifty15│   │ Nifty 1M  │                                │  FUTURES F1   │
+       │ Breakout  │   │  Scalper  │                                │ Nifty 15M SMA │
+       └─────┬─────┘   │(PaperOnly)│                                │ 10/30 + ATR   │
+             │         └─────┬─────┘                                └───────┬───────┘
+       OTM Call/Put          │                                              │
+       SL: -25.0%      ATM Call/Put                                  LONG / SHORT FUT
+       TP: +80.0%      SL: -11.5% / TP: +10%                        2.0x ATR SL · Reversal
+       Cutoff 13:00    Single-Loss Kill Switch                      Overnight: ON
 ```
 
-### 1. Strategy 1: Nifty 15M Directional Breakout *(Options Pool)*
-* **Underlying**: Nifty 50 Index (`99926000`)
-* **Timeframe**: 15-Minute Opening Range (`09:15–09:30` IST) with 1-minute execution.
-* **Filter Rules**: Box range $\le 0.30\%$ of spot + 20-EMA confirmation.
-* **Risk Management**: Stop Loss **-14.0%**, Profit Target **+60.0%**, Cutoff `13:00` IST.
-
-### 2. Strategy 2: BankNIFTY 15M Directional Breakout *(Options Pool)*
+### 1. Strategy 1: BankNIFTY 15M Directional Breakout *(Options Pool; formerly Strategy 2)*
 * **Underlying**: BankNIFTY Index (`99926009`)
 * **Filter Rules**: +40-pt breakout buffer + 20-EMA confirmation; Dynamic 100-pt+ OTM strike $\le$ ₹9,500.
 * **Risk Management**: Stop Loss **-25.0%**, Profit Target **+80.0%**, +50% → +10% floor lock, Cutoff `13:00` IST.
 
-### 3. Strategy 3: Nifty 1M Pullback Option Scalper *(Paper Trade Only · Options Pool)*
-* **Underlying**: Nifty 50 Index Options (1-Minute Candles, formerly Strategy 4)
+### 2. Strategy 2: Nifty 1M Pullback Option Scalper *(Paper Trade Only · Options Pool; formerly Strategy 3 / 4)*
+* **Underlying**: Nifty 50 Index Options (1-Minute Candles)
 * **Morning Bias**: `09:20–09:30` IST via VWAP + EMA 9/21 alignment; pullback entry on EMA 21.
 * **Risk Management**: Profit Target **+10.0%**, Stop Loss **-11.5%**, Single-Loss Kill Switch, max 4 wins/day.
 
@@ -103,9 +97,9 @@ You can message your Telegram bot at any time:
 ```powershell
 python live_paper_trader.py --strategy all
 ```
-*Options for `--strategy`: `all`, `options`, `futures`, `s1`, `s2`, `s3`, `f1`.*
+*Options for `--strategy`: `all`, `options`, `futures`, `s1`, `s2`, `f1`.*
 
-### 2. Run Quad-Strategy Offline Replay
+### 2. Run Multi-Strategy Offline Replay
 ```powershell
 python live_paper_trader.py --replay
 ```
@@ -115,7 +109,7 @@ python live_paper_trader.py --replay
 ```powershell
 python daily_result_checker.py --date 2026-11-04
 ```
-*Evaluates active Options (`S1–S3`) and Futures (`F1`), reconciles unrecorded trades, updates `trade_journal.md`, and prints both portfolio summaries.*
+*Evaluates active Options (`S1–S2`) and Futures (`F1`), reconciles unrecorded trades, updates `trade_journal.md`, and prints both portfolio summaries.*
 
 ### 4. Run Interactive Telegram Controller Bot
 ```powershell
@@ -141,7 +135,7 @@ NF-OP/
 │   ├── nifty_1min_real.csv       # Continuous 1-minute real Nifty spot candles (auto-synced)
 │   ├── banknifty_1min_real.csv   # Continuous 1-minute real BankNifty spot candles (auto-synced)
 │   ├── nifty_fut_1min_real.csv   # Active front-month 1m NIFTY Futures candles (auto-synced)
-│   ├── trade_journal.csv         # Canonical Options trade ledger (S1, S2, S3 Paper-Only)
+│   ├── trade_journal.csv         # Canonical Options trade ledger (S1, S2 Paper-Only)
 │   ├── futures_journal.csv       # Canonical Futures F1 trade ledger (Overnight ON)
 │   ├── futures_state.json        # Futures F1 bar cursor & active contract metadata
 │   ├── trade_journal.md          # Formatted live Markdown performance journal
@@ -152,7 +146,7 @@ NF-OP/
 │   └── README.md                 # Complete documentation of data feeds & records
 ├── src/
 │   ├── banknifty/
-│   │   └── banknifty_das.py      # Strategy 2: BankNIFTY 15M Directional Breakout
+│   │   └── banknifty_das.py      # Strategy 1: BankNIFTY 15M Directional Breakout
 │   ├── data/
 │   │   ├── angel_connector.py    # Angel One SmartAPI connector & session manager
 │   │   └── real_option_feed.py   # Angel One SmartAPI live candle and LTP fetcher
@@ -166,7 +160,7 @@ NF-OP/
 │   │   ├── notifier.py           # Telegram notification formatters and deduplication
 │   │   └── telegram_interactive_bot.py # Interactive /status, /today, /pnl listener
 │   ├── strategies/
-│   │   ├── nifty_1m_scalper.py   # Strategy 3: Nifty 1M Pullback Scalper (Paper Only)
+│   │   ├── nifty_1m_scalper.py   # Strategy 2: Nifty 1M Pullback Scalper (Paper Only)
 │   │   └── nifty_futures_trend.py # Futures F1: Nifty 15M SMA 10/30 Trend engine
 │   └── utils/
 │       ├── git_sync.py           # Git synchronization and commit utility

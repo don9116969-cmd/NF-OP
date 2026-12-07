@@ -1,6 +1,6 @@
 # 📈 Live Options + Futures Trading Journal & Paper Execution Log
 
-*Last Updated: 2026-12-07 19:17:20 IST*
+*Last Updated: 2026-12-07 19:40:19 IST*
 
 ---
 
@@ -11,7 +11,7 @@
 
 ---
 
-## 📊 Options Core Performance Summary (S1, S2, S3 Paper-Only)
+## 📊 Options Core Performance Summary (S1, S2 Paper-Only)
 
 - **Starting Options Pool**: INR 38,000.00
 - **Total Executed Option Trades**: 77

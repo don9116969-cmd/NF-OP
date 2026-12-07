@@ -163,9 +163,8 @@ def format_live_status_card(api=None) -> tuple[str, dict]:
             f"{today_perf_str}"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"Active Strategies Monitored:\n"
-            f"• Strategy 1: Nifty 15M Directional Breakout (ATM, SL -{int(config.S1_SL_PCT*100)}%, TP +{int(config.S1_TARGET_PCT*100)}%)\n"
-            f"• Strategy 2: BankNIFTY 15M Directional Breakout (OTM, SL -{int(config.S2_SL_PCT*100)}%, TP +{int(config.S2_TARGET_PCT*100)}%)\n"
-            f"• Strategy 3: Nifty 1M Pullback Scalper (Paper Only, SL -{config.S3_SL_PCT*100:.1f}%, TP +{int(config.S3_TARGET_PCT*100)}%)\n"
+            f"• Strategy 1: BankNIFTY 15M Directional Breakout (OTM, SL -{int(config.S1_SL_PCT*100)}%, TP +{int(config.S1_TARGET_PCT*100)}%)\n"
+            f"• Strategy 2: Nifty 1M Pullback Scalper (Paper Only, SL -{config.S2_SL_PCT*100:.1f}%, TP +{int(config.S2_TARGET_PCT*100)}%)\n"
             f"• Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, Overnight ON)\n\n"
             f"🔔 *Instant alert will fire the exact second a trade enters!*"
         )
@@ -235,7 +234,7 @@ def format_live_status_card(api=None) -> tuple[str, dict]:
             )
             continue
 
-        is_banknifty = "bank" in s_name.lower() or s_key == "s2"
+        is_banknifty = "bank" in s_name.lower() or s_key == "s1"
         underlying = "BANKNIFTY" if is_banknifty else "NIFTY"
         lot_size = config.BANKNIFTY_LOT_SIZE if is_banknifty else config.LOT_SIZE
         spot_entry = float(pos.get("spot_entry", 0.0))
@@ -247,14 +246,8 @@ def format_live_status_card(api=None) -> tuple[str, dict]:
         sym_str = pos.get("strike") or pos.get("symbol") or ""
         p_val = float(pos.get("entry_p", 0.0))
         leg_type = str(pos.get("opt_type", "CE")).upper()
-        default_tp = (
-            1.0 + config.S1_TARGET_PCT if "Strategy 1" in s_name else
-            (1.0 + config.S2_TARGET_PCT if "Strategy 2" in s_name else 1.0 + config.S3_TARGET_PCT)
-        )
-        default_sl = (
-            1.0 - config.S1_SL_PCT if "Strategy 1" in s_name else
-            (1.0 - config.S2_SL_PCT if "Strategy 2" in s_name else 1.0 - config.S3_SL_PCT)
-        )
+        default_tp = 1.0 + config.S1_TARGET_PCT if is_banknifty else 1.0 + config.S2_TARGET_PCT
+        default_sl = 1.0 - config.S1_SL_PCT if is_banknifty else 1.0 - config.S2_SL_PCT
         tgt_p = float(pos.get("target_p", p_val * default_tp))
         sl_p = float(pos.get("sl_p", pos.get("stop_p", p_val * default_sl)))
 
@@ -277,7 +270,7 @@ def format_live_status_card(api=None) -> tuple[str, dict]:
         p_emoji = "🟢" if unrealized_pnl >= 0 else "🔴"
         pnl_str = f"+₹{unrealized_pnl:,.2f}" if unrealized_pnl >= 0 else f"-₹{abs(unrealized_pnl):,.2f}"
         pct_str = f"+{unrealized_pct:.1f}%" if unrealized_pct >= 0 else f"{unrealized_pct:.1f}%"
-        paper_badge = " *(Paper Only)*" if s_key == "s3" else ""
+        paper_badge = " *(Paper Only)*" if (s_key == "s2" or "pullback" in s_name.lower() or "scalp" in s_name.lower()) else ""
 
         msg += (
             f"📊 *Strategy:* `{s_name}`{paper_badge}\n"
@@ -391,7 +384,7 @@ def format_portfolio_summary_card() -> tuple[str, dict]:
     msg = (
         f"💼 *PORTFOLIO ACCOUNT BALANCES*\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"📊 *OPTIONS CORE (S1, S2, S3 Paper-Only):*\n"
+        f"📊 *OPTIONS CORE (S1, S2 Paper-Only):*\n"
         f"   • Starting Capital: INR {config.INITIAL_CAPITAL:,.2f}\n"
         f"   • Cumulative Net PnL: *{pnl_str}*\n"
         f"   • Current Balance: *₹{current_bal:,.2f}* ({ret_str})\n"

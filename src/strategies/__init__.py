@@ -1,4 +1,5 @@
 from src.strategies.nifty_1m_scalper import (
+    evaluate_strategy_2,
     evaluate_strategy_3,
     evaluate_strategy_4,
     compute_indicators,
@@ -12,6 +13,7 @@ from src.strategies.nifty_futures_trend import (
 )
 
 __all__ = [
+    "evaluate_strategy_2",
     "evaluate_strategy_3",
     "evaluate_strategy_4",
     "compute_indicators",

@@ -46,18 +46,20 @@ def normalize_date_str(d) -> str:
     return d_str[:10]
 
 def normalize_strategy_code(strategy: str) -> str:
-    """Normalizes any strategy name variant to a short canonical code (S1..S3, F1)."""
+    """Normalizes any strategy name variant to a short canonical code (S1..S2, F1, plus archived codes)."""
     s = str(strategy).lower()
     if "futures" in s or "f1" in s or "sma 10/30" in s:
         return "F1"
     if "das" in s or "strangle" in s:
         return "DAS"
-    if "strategy 3" in s or "s3" in s or "strategy 4" in s or "s4" in s or "scalp" in s or "pullback" in s or "1m" in s:
-        return "S3"
-    if "strategy 2" in s or "s2" in s or "bank" in s:
-        return "S2"
-    if "strategy 1" in s or "s1" in s or ("nifty" in s and "directional" in s):
+    if "bank" in s:
         return "S1"
+    if "nifty 15m" in s or ("nifty" in s and "directional" in s):
+        return "N15"
+    if "strategy 1" in s or re.search(r"\bs1\b", s):
+        return "S1"
+    if "scalp" in s or "pullback" in s or "1m" in s or "strategy 2" in s or "strategy 3" in s or "strategy 4" in s or re.search(r"\bs[234]\b", s):
+        return "S2"
     return re.sub(r'[^A-Z0-9]', '', str(strategy).upper())[:4]
 
 def extract_time_hhmm(val) -> str:
@@ -340,7 +342,7 @@ def send_trade_entry_alert(
             t_part = extract_time_hhmm(time_str)
             alert_key = f"ENTRY:{norm_date}:{s_code}:{contract_k}:{t_part}"
     else:
-        # Dual-leg Strangle (Strategy 1, Strategy 4, or Strategy 5 BankNifty)
+        # Dual-leg Strangle (Archived DAS / Multi-Leg)
         ce_tgt = ce_p * (1.0 + win_target_pct)
         ce_sl = ce_p * (1.0 - lose_stop_pct)
         pe_tgt = pe_p * (1.0 + win_target_pct)

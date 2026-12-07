@@ -55,13 +55,13 @@ class PaperRuntimeTests(unittest.TestCase):
         ):
             self.enterContext(patch.object(mod, attr, val))
 
-        self.trader = live.LiveTriPaperTrader()
+        self.trader = live.LivePaperTrader()
         self.trader.smart_api = Mock()
         self.trader.smart_api.ltpData.return_value = {"status": True, "data": {"ltp": 120}}
         self.now = dt.datetime(2026, 11, 23, 10, 0)
 
     def test_budget_calendar_and_charges(self):
-        self.assertEqual(config.MAX_CONCURRENT_POSITIONS, 3)
+        self.assertEqual(config.MAX_CONCURRENT_POSITIONS, 2)
         self.assertEqual(config.INITIAL_CAPITAL, 38000.0)
         self.assertEqual(config.FUTURES_INITIAL_CAPITAL, 350000.0)
         summary_txt = format_portfolio_summary_card()[0]
@@ -89,12 +89,11 @@ class PaperRuntimeTests(unittest.TestCase):
         )
         self.assertFalse(_SmartApiLogFilter().filter(record))
 
-    def test_third_slot_paper_scalper_entry_alert_exit_and_journal(self):
+    def test_second_slot_paper_scalper_entry_alert_exit_and_journal(self):
         from src.utils import journal_manager as journal
         from src.strategies import nifty_1m_scalper as scalper
 
-        for key in ("s1", "s2"):
-            self.trader.active_positions[key] = {"cost": 9500, "entry_time": self.now}
+        self.trader.active_positions["s1"] = {"cost": 9500, "entry_time": self.now}
         # An active overnight Futures F1 position must NEVER exhaust Option slots/budget
         self.trader.active_positions["f1"] = {
             "cost": 165000,
@@ -143,26 +142,30 @@ class PaperRuntimeTests(unittest.TestCase):
             )
         )
         entry = self.enterContext(patch.object(live, "send_trade_entry_alert", return_value=True))
-        self.trader.process_live_strategy_3(spot, self.now.date(), self.now, 25000)
+        self.trader.process_live_strategy_2(spot, self.now.date(), self.now, 25000)
         entry.assert_called_once()
-        self.assertEqual(self.trader._deployed_option_capital(), 25500)
+        self.assertEqual(self.trader._deployed_option_capital(), 16000)
         self.enterContext(patch.object(live, "fetch_real_option_candles", return_value=pd.DataFrame()))
         self.enterContext(patch.object(live, "send_trade_exit_alert", return_value=True))
-        self.trader.process_live_strategy_3(spot, self.now.date(), self.now + dt.timedelta(minutes=1), 25000)
+        self.trader.process_live_strategy_2(spot, self.now.date(), self.now + dt.timedelta(minutes=1), 25000)
         row = pd.read_csv("data/journal.csv").iloc[0]
-        self.assertEqual(row["strategy"], "Strategy 3: Nifty 1M Pullback Scalper")
+        self.assertEqual(row["strategy"], "Strategy 2: Nifty 1M Pullback Scalper")
         self.assertEqual(row["quoted_net_pnl"], round(9 * 65 - option_charges(101 * 65, 110 * 65, self.now.date()), 2))
         self.assertEqual(row["record_type"], "forward_paper")
         self.assertTrue(row["entry_alert_accepted"] and row["exit_alert_accepted"])
         self.assertEqual(json.loads(row["entry_depth"])["quotes"]["1"], 101)
         self.assertEqual(json.loads(row["exit_depth"])["quotes"]["1"], 110)
         saved = json.loads(Path("data/active_positions.json").read_text())
-        self.assertNotIn("s3", saved)
+        self.assertNotIn("s2", saved)
         self.assertIn("f1", saved)
 
     def test_telegram_restart_retry_and_legacy_dedup(self):
-        self.assertEqual(notifier.normalize_strategy_code("Strategy 3: Nifty 1M Pullback Scalper"), "S3")
-        self.assertEqual(notifier.normalize_strategy_code("Strategy 4: Nifty 1M Pullback Scalper"), "S3")
+        self.assertEqual(notifier.normalize_strategy_code("Strategy 1: BankNIFTY 15M Directional Breakout"), "S1")
+        self.assertEqual(notifier.normalize_strategy_code("Strategy 2: BankNIFTY 15M Directional Breakout"), "S1")
+        self.assertEqual(notifier.normalize_strategy_code("Strategy 2: Nifty 1M Pullback Scalper"), "S2")
+        self.assertEqual(notifier.normalize_strategy_code("Strategy 3: Nifty 1M Pullback Scalper"), "S2")
+        self.assertEqual(notifier.normalize_strategy_code("Strategy 4: Nifty 1M Pullback Scalper"), "S2")
+        self.assertEqual(notifier.normalize_strategy_code("Strategy 1: Nifty 15M Directional Breakout"), "N15")
         self.assertEqual(notifier.normalize_strategy_code("Strategy 3: Nifty Decoupled Asymmetric Strangle (DAS)"), "DAS")
         self.assertEqual(notifier.normalize_strategy_code("Futures F1: Nifty 15M SMA 10/30 Trend"), "F1")
 
@@ -194,21 +197,21 @@ class PaperRuntimeTests(unittest.TestCase):
             "contract": {"symbol": "TEST", "token": "1"},
             "symbol": "TEST",
         }
-        self.trader.active_positions["s2"] = position
+        self.trader.active_positions["s1"] = position
         bars = pd.DataFrame(
             [{"high": 104, "low": 99, "close": 101}, {"high": 151, "low": 105, "close": 120}],
             index=[self.now + dt.timedelta(minutes=i) for i in (1, 2)],
         )
         poll = self.now + dt.timedelta(minutes=3)
         with patch.object(live, "fetch_real_option_candles", return_value=bars), patch.object(live, "send_trade_exit_alert"):
-            self.trader.process_live_strategy_2(pd.DataFrame(), poll.date(), poll, 63000)
+            self.trader.process_live_strategy_1(pd.DataFrame(), poll.date(), poll, 63000)
             self.assertEqual(position["sl_p"], 110)
             self.trader.init_today_state(poll.date())
             with patch.object(self.trader, "on_trade_exit") as close:
-                self.trader.process_live_strategy_2(pd.DataFrame(), poll.date(), poll, 63000)
+                self.trader.process_live_strategy_1(pd.DataFrame(), poll.date(), poll, 63000)
                 close.assert_not_called()
                 bars.loc[poll] = [115, 108, 111]
-                self.trader.process_live_strategy_2(pd.DataFrame(), poll.date(), poll + dt.timedelta(minutes=1), 63000)
+                self.trader.process_live_strategy_1(pd.DataFrame(), poll.date(), poll + dt.timedelta(minutes=1), 63000)
                 self.assertEqual(close.call_args.args[2]["exit_reason"], "Profit Floor Hit (+10%)")
 
     def test_futures_overnight_survives_eod_and_restart(self):
@@ -313,7 +316,7 @@ class PaperRuntimeTests(unittest.TestCase):
             md_txt = Path(os.path.join(self.work.name, "data", "trade_journal.md")).read_text(encoding="utf-8")
             self.assertIn("Futures F1", md_txt)
 
-        # Render live status card cleanly for both Futures F1 overnight position & S3 Paper-Only Option
+        # Render live status card cleanly for both Futures F1 overnight position & S2 Paper-Only Option
         fut_card_pos = pos or {
             "entry_time": dt.datetime(2026, 11, 20, 10, 0).isoformat(),
             "entry_p": 25100,

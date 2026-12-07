@@ -196,12 +196,12 @@ def log_trade_to_journal(target_date, strategy_name: str, trade_res: Dict[str, A
             (df_j["strategy"] == strategy_name)
         ]
         if not sub.empty:
-            # Single-trade per day strategies (Strategies 1 & 2, plus archived DAS)
-            single_strats = ["Strategy 1", "Strategy 2", "Decoupled Asymmetric Strangle"]
+            # Single-trade per day strategies (BankNIFTY 15M Breakout, plus archived Nifty 15M / DAS)
+            single_strats = ["BankNIFTY 15M", "Nifty 15M Directional Breakout", "Decoupled Asymmetric Strangle"]
             if any(s in strategy_name for s in single_strats):
                 # Already logged today!
                 return
-            # Multi-trade strategies (Strategy 3 Pullback Scalper & legacy Strategy 4):
+            # Multi-trade strategies (Strategy 2 Nifty 1M Pullback Scalper):
             # deduplicate exact match, <=2m entry clock drift, or overlapping [entry, exit] windows.
             new_e_sec = _parse_hms_seconds(entry_t)
             new_x_sec = _parse_hms_seconds(exit_t)
@@ -340,7 +340,7 @@ def refresh_markdown_journal():
     """
     Regenerates data/trade_journal.md with:
     1. Live Active Open Positions (Options + Overnight Futures)
-    2. Options Core Performance Summary (INR 38,000 Pool: S1, S2, S3 Paper-Only)
+    2. Options Core Performance Summary (INR 38,000 Pool: S1, S2 Paper-Only)
     3. Futures Trend F1 Performance Summary & Ledger (INR 3,50,000 Pool)
     4. Complete Chronological Option Trade Ledger
     """
@@ -432,7 +432,7 @@ def refresh_markdown_journal():
         f.write("---\n\n")
 
         # 2. Options Core Performance Summary
-        f.write("## 📊 Options Core Performance Summary (S1, S2, S3 Paper-Only)\n\n")
+        f.write("## 📊 Options Core Performance Summary (S1, S2 Paper-Only)\n\n")
         tot = len(df_j) if not df_j.empty else 0
         wins = len(df_j[df_j["net_pnl"] > 0]) if not df_j.empty and "net_pnl" in df_j.columns else 0
         losses = len(df_j[df_j["net_pnl"] <= 0]) if not df_j.empty and "net_pnl" in df_j.columns else 0
@@ -516,11 +516,8 @@ def auto_catchup_missing_trading_days(api, df_all: pd.DataFrame, df_bn: pd.DataF
         return []
 
     # Import strategy evaluation functions lazily to avoid circular imports
-    from daily_result_checker import (
-        evaluate_strategy_1,
-        evaluate_strategy_2,
-    )
-    from src.strategies.nifty_1m_scalper import evaluate_strategy_3
+    from daily_result_checker import evaluate_strategy_1
+    from src.strategies.nifty_1m_scalper import evaluate_strategy_2
 
     df_all_dt = df_all.copy()
     df_all_dt["date_only"] = pd.to_datetime(df_all_dt["timestamp"]).dt.date
@@ -563,19 +560,17 @@ def auto_catchup_missing_trading_days(api, df_all: pd.DataFrame, df_bn: pd.DataF
     caught_up = []
     for d in missed_dates:
         print(f"=== [AUTO-CATCHUP] Auditing Missed Day: {d.strftime('%A, %d-%b-%Y')} ===")
-        s1_res = evaluate_strategy_1(df_all, d, api=api) if config.S1_ENABLED else {"trade_occurred": False}
-        s2_res = evaluate_strategy_2(df_bn, d, api=api) if (not df_bn.empty and config.S2_ENABLED) else {"trade_occurred": False}
-        s3_res = evaluate_strategy_3(df_all, d, api=api) if config.S3_ENABLED else {"trade_occurred": False}
+        s1_res = evaluate_strategy_1(df_bn, d, api=api) if (not df_bn.empty and config.S1_ENABLED) else {"trade_occurred": False}
+        s2_res = evaluate_strategy_2(df_all, d, api=api) if config.S2_ENABLED else {"trade_occurred": False}
 
         day_trades_count = 0
         day_net_pnl = 0.0
         day_trades = []
 
-        # Log any trades that occurred across the 3 active Options strategies
+        # Log any trades that occurred across the 2 active Options strategies
         eval_list = []
-        if config.S1_ENABLED: eval_list.append(("Strategy 1: Nifty 15M Directional Breakout", s1_res))
-        if config.S2_ENABLED: eval_list.append(("Strategy 2: BankNIFTY 15M Directional Breakout", s2_res))
-        if config.S3_ENABLED: eval_list.append(("Strategy 3: Nifty 1M Pullback Scalper", s3_res))
+        if config.S1_ENABLED: eval_list.append(("Strategy 1: BankNIFTY 15M Directional Breakout", s1_res))
+        if config.S2_ENABLED: eval_list.append(("Strategy 2: Nifty 1M Pullback Scalper", s2_res))
 
         for s_name, s_res in eval_list:
             if s_res.get("trade_occurred", False):

@@ -1,10 +1,9 @@
 """
 Configuration module for Nifty & BankNifty Options + Nifty Futures Portfolio Engine.
 Architecture:
-Options Core (INR 38,000 pool, 3 slots <= INR 9,500/trade):
-1. Strategy 1: Nifty 15M Directional Breakout (Trend Aligned ATM, SL -14%, TP +60%)
-2. Strategy 2: BankNIFTY 15M Directional Breakout (Trend Aligned 100-pt OTM, SL -25%, TP +80%)
-3. Strategy 3: Nifty 1M Pullback Option Scalper (Paper Only - Target +10%, SL -11.5%, 1-Loss Kill Switch)
+Options Core (INR 38,000 pool, 2 active slots <= INR 9,500/trade):
+1. Strategy 1: BankNIFTY 15M Directional Breakout (Trend Aligned 100-pt OTM, SL -25%, TP +80%)
+2. Strategy 2: Nifty 1M Pullback Option Scalper (Paper Only - Target +10%, SL -11.5%, 1-Loss Kill Switch)
 
 Futures Core (Dedicated INR 3,50,000 pool, Overnight ON):
 F1. Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI 50/50, Opposite-Cross Reversal)
@@ -24,7 +23,7 @@ class TradingConfig:
     # Capital and risk controls (Options Core)
     INITIAL_CAPITAL: float = 38000.0  # Options portfolio starting capital (shared historical baseline)
     MAX_CAPITAL_PER_TRADE: float = 9500.0  # Safe cap per option trade to preserve buffer
-    MAX_CONCURRENT_POSITIONS: int = 3  # Maximum concurrent active option positions (S1, S2, S3)
+    MAX_CONCURRENT_POSITIONS: int = 2  # Maximum concurrent active option positions (S1, S2)
     DYNAMIC_STRIKE_ENABLED: bool = True  # Dynamically pick cheaper OTM strike if premium exceeds budget
     DYNAMIC_MIN_PREMIUM: float = 25.0  # Ensure candidate strike has sufficient delta & liquidity
     
@@ -50,48 +49,36 @@ class TradingConfig:
     # CORE STRATEGY PARAMETERS
     # =========================================================================
 
-    # STRATEGY 1: NIFTY 15M DIRECTIONAL BREAKOUT
+    # STRATEGY 1: BANKNIFTY 15M DIRECTIONAL BREAKOUT (FORMERLY STRATEGY 2)
     S1_ENABLED: bool = True
     S1_BOX_START: str = "09:15"
     S1_BOX_END: str = "09:30"
-    S1_BUFFER_PTS: float = 8.0  # 8.0 pt breakout buffer
-    S1_MAX_BOX_PCT: float = 0.30  # Filter out boxes wider than 0.30% to avoid chop
+    S1_BUFFER_PTS: float = 40.0  # 40.0 pt breakout buffer
+    S1_MAX_BOX_PCT: float = 1.20  # Filter out boxes wider than 1.20%
     S1_USE_EMA_TREND: bool = True  # Confirm Spot > 20-EMA for CE, Spot < 20-EMA for PE
-    S1_SL_PCT: float = 0.14  # -14% tight stop loss
-    S1_TARGET_PCT: float = 0.60  # +60% profit target
+    S1_OTM_OFFSET: int = 100  # 100-pt OTM option
+    S1_SL_PCT: float = 0.25  # -25% stop loss
+    S1_TARGET_PCT: float = 0.80  # +80% profit target
+    S1_TRAIL_TRIGGER_PCT: float = 0.50  # Profit trigger (+50%) to lock return floor
+    S1_TRAIL_FLOOR_PCT: float = 0.10  # Guaranteed return floor (+10%) once trigger reached
     S1_ENTRY_CUTOFF: str = "13:00"  # Avoid low-conviction afternoon chop
     S1_MAX_BUDGET: float = 9500.0
 
-    # STRATEGY 2: BANKNIFTY 15M DIRECTIONAL BREAKOUT
+    # STRATEGY 2: NIFTY 1M PULLBACK OPTION SCALPER (PAPER TRADE ONLY; FORMERLY STRATEGY 3)
     S2_ENABLED: bool = True
-    S2_BOX_START: str = "09:15"
-    S2_BOX_END: str = "09:30"
-    S2_BUFFER_PTS: float = 40.0  # 40.0 pt breakout buffer
-    S2_MAX_BOX_PCT: float = 1.20  # Filter out boxes wider than 1.20%
-    S2_USE_EMA_TREND: bool = True  # Confirm Spot > 20-EMA for CE, Spot < 20-EMA for PE
-    S2_OTM_OFFSET: int = 100  # 100-pt OTM option
-    S2_SL_PCT: float = 0.25  # -25% stop loss
-    S2_TARGET_PCT: float = 0.80  # +80% profit target
-    S2_TRAIL_TRIGGER_PCT: float = 0.50  # Profit trigger (+50%) to lock return floor
-    S2_TRAIL_FLOOR_PCT: float = 0.10  # Guaranteed return floor (+10%) once trigger reached
-    S2_ENTRY_CUTOFF: str = "13:00"  # Avoid low-conviction afternoon chop
+    S2_PAPER_ONLY: bool = True
+    S2_FAST_EMA: int = 9
+    S2_SLOW_EMA: int = 21
+    S2_TREND_EMA: int = 50
+    S2_TARGET_PCT: float = 0.10  # +10% target on ATM option premium
+    S2_SL_PCT: float = 0.115     # -11.5% stop loss on ATM option premium
+    S2_MAX_WINS: int = 4         # Max 4 wins per day
+    S2_MAX_LOSSES: int = 1       # Single-loss kill switch: 1 loss terminates trading for the day
+    S2_START_TIME: str = "09:20" # Avoid opening 09:15 wicks
+    S2_ENTRY_CUTOFF: str = "14:30" # Avoid late-day decay
+    S2_COOLDOWN_MINS: int = 10   # 10-minute cooldown between trades
+    S2_SKIP_TUESDAY: bool = False # False = All days active, True = Skip Tuesday expiry
     S2_MAX_BUDGET: float = 9500.0
-
-    # STRATEGY 3: NIFTY 1M PULLBACK OPTION SCALPER (PAPER TRADE ONLY; FORMERLY STRATEGY 4)
-    S3_ENABLED: bool = True
-    S3_PAPER_ONLY: bool = True
-    S3_FAST_EMA: int = 9
-    S3_SLOW_EMA: int = 21
-    S3_TREND_EMA: int = 50
-    S3_TARGET_PCT: float = 0.10  # +10% target on ATM option premium
-    S3_SL_PCT: float = 0.115     # -11.5% stop loss on ATM option premium
-    S3_MAX_WINS: int = 4         # Max 4 wins per day
-    S3_MAX_LOSSES: int = 1       # Single-loss kill switch: 1 loss terminates trading for the day
-    S3_START_TIME: str = "09:20" # Avoid opening 09:15 wicks
-    S3_ENTRY_CUTOFF: str = "14:30" # Avoid late-day decay
-    S3_COOLDOWN_MINS: int = 10   # 10-minute cooldown between trades
-    S3_SKIP_TUESDAY: bool = False # False = All days active, True = Skip Tuesday expiry
-    S3_MAX_BUDGET: float = 9500.0
 
     # =========================================================================
     # FUTURES TREND ENGINE (DEDICATED CAPITAL POOL & OVERNIGHT PERSISTENCE)
@@ -120,9 +107,8 @@ class TradingConfig:
     MAX_TRADES_PER_DAY: int = 4  # Max trades across option portfolio per day
 
     ACTIVE_STRATEGIES: List[str] = field(default_factory=lambda: [
-        "Strategy 1: Nifty 15M Directional Breakout",
-        "Strategy 2: BankNIFTY 15M Directional Breakout",
-        "Strategy 3: Nifty 1M Pullback Scalper",
+        "Strategy 1: BankNIFTY 15M Directional Breakout",
+        "Strategy 2: Nifty 1M Pullback Scalper",
     ])
     FUTURES_STRATEGIES: List[str] = field(default_factory=lambda: [
         "Futures F1: Nifty 15M SMA 10/30 Trend",

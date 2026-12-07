@@ -1,9 +1,8 @@
 """
 Multi-Index Options + Futures Daily Result Checker & Portfolio Auditor.
 Options Core (INR 38,000 Pool):
-1. Strategy 1: Nifty 15M Directional Breakout (Trend Aligned ATM, SL -14%, TP +60%)
-2. Strategy 2: BankNIFTY 15M Directional Breakout (Trend Aligned 100-pt OTM, SL -25%, TP +80%)
-3. Strategy 3: Nifty 1M Pullback Option Scalper (Paper Only, Target +10%, SL -11.5%, 1-Loss Kill Switch)
+1. Strategy 1: BankNIFTY 15M Directional Breakout (Trend Aligned 100-pt OTM, SL -25%, TP +80%)
+2. Strategy 2: Nifty 1M Pullback Option Scalper (Paper Only, Target +10%, SL -11.5%, 1-Loss Kill Switch)
 
 Futures Core (Dedicated INR 3,50,000 Pool · Overnight ON):
 F1. Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI 50/50, Opposite-Cross Reversal)
@@ -21,7 +20,7 @@ import pyotp
 from src.data.smartapi_client import SmartConnect
 
 from src.features.greeks import black_scholes_price
-from src.strategies.nifty_1m_scalper import evaluate_strategy_3
+from src.strategies.nifty_1m_scalper import evaluate_strategy_2
 from src.strategies.nifty_futures_trend import (
     resample_completed_15m_bars,
     compute_futures_15m_indicators,
@@ -214,20 +213,20 @@ def sync_futures_candles(
         df_local.dropna(subset=["timestamp"], inplace=True)
     return df_local, contract
 
-def evaluate_strategy_1(df_full: pd.DataFrame, target_date: datetime.date, api: SmartConnect = None) -> dict:
+def evaluate_strategy_1(df_banknifty: pd.DataFrame, target_date: datetime.date, api: SmartConnect = None) -> dict:
     """
-    Strategy 1: Nifty 15M Directional Breakout (Trend Aligned ATM)
+    Strategy 1: BankNIFTY 15M Directional Breakout (Trend Aligned 100-pt OTM; formerly Strategy 2)
     Morning 15-minute Box (09:15 - 09:30).
-    Filters: Box range <= 0.30% of spot open.
-    Triggers: Upper = box_high + 8.0, Lower = box_low - 8.0.
+    Filters: Box range <= 1.20% of spot open.
+    Triggers: Upper = box_high + 40.0, Lower = box_low - 40.0.
     Trend Filter: Confirms Spot > 20-EMA for CE, Spot < 20-EMA for PE.
-    Strikes: ATM (single leg buy).
-    Exits: +60% Target, -16% SL, 15:15 EOD.
+    Strikes: 100-pt OTM.
+    Exits: +80% Target, -25% SL, +50% -> +10% floor lock, 15:15 EOD.
     """
-    if "ema_20" in df_full.columns and "date" in df_full.columns:
-        data = df_full
+    if "ema_20" in df_banknifty.columns and "date" in df_banknifty.columns:
+        data = df_banknifty
     else:
-        data = df_full.copy()
+        data = df_banknifty.copy()
         data['timestamp'] = pd.to_datetime(data['timestamp']).dt.tz_localize(None)
         data = data.sort_values("timestamp").reset_index(drop=True)
         data['ema_20'] = data['close'].ewm(span=20, adjust=False).mean()
@@ -273,179 +272,12 @@ def evaluate_strategy_1(df_full: pd.DataFrame, target_date: datetime.date, api: 
         ts = row["timestamp"]
 
         if c >= u_trig and (not config.S1_USE_EMA_TREND or c > ema):
-            trade_entry = (ts, "CE", int(round(c / 50.0) * 50))
+            atm = int(round(c / 100.0) * 100)
+            trade_entry = (ts, "CE", atm + config.S1_OTM_OFFSET)
             break
         elif c <= l_trig and (not config.S1_USE_EMA_TREND or c < ema):
-            trade_entry = (ts, "PE", int(round(c / 50.0) * 50))
-            break
-
-    if not trade_entry:
-        info["status"] = "NO_BREAKOUT"
-        info["trade_occurred"] = False
-        info["reason"] = f"Price stayed within triggers ({l_trig} - {u_trig}) or failed 20-EMA trend alignment."
-        return info
-
-    entry_ts, opt_type, initial_strike = trade_entry
-    entry_spot = float(post_bars.loc[post_bars["timestamp"] == entry_ts, "close"].iloc[0])
-
-    if config.DYNAMIC_STRIKE_ENABLED:
-        strike, df_opt, sym, feed_label, _, _ = select_dynamic_affordable_strike(
-            api, target_date, entry_spot, opt_type, "NIFTY", day_bars, entry_ts=entry_ts, max_budget=config.MAX_CAPITAL_PER_TRADE
-        )
-    else:
-        strike = initial_strike
-        df_opt, sym, feed_label = get_candle_feed(api, target_date, strike, opt_type, "NIFTY", day_bars)
-
-    if df_opt.empty:
-        info["status"] = "NO_OPTION_DATA"
-        info["trade_occurred"] = False
-        info["reason"] = "Could not fetch option candle data or find affordable strike within budget."
-        return info
-
-    sub_opt = df_opt[df_opt.index >= entry_ts]
-    if sub_opt.empty:
-        info["status"] = "NO_OPTION_DATA"
-        info["trade_occurred"] = False
-        info["reason"] = "Could not fetch option candle data."
-        return info
-
-    entry_p = round(float(sub_opt.iloc[0]["close"]) * (1.0 + config.SLIPPAGE_PCT), 2)
-    cost = round(entry_p * config.LOT_SIZE, 2)
-    if cost > config.MAX_CAPITAL_PER_TRADE:
-        info["status"] = "BUDGET_EXCEEDED"
-        info["trade_occurred"] = False
-        info["reason"] = f"Option premium INR {entry_p} exceeds budget limit (Cost: INR {cost:,.2f})."
-        return info
-
-    tgt_p = entry_p * (1.0 + config.S1_TARGET_PCT)
-    sl_p = entry_p * (1.0 - config.S1_SL_PCT)
-    exit_p = entry_p
-    exit_ts = sub_opt.index[-1]
-    exit_reason = "EOD (15:15)"
-    hit_exit = False
-
-    for o_ts, o_row in sub_opt.iloc[1:].iterrows():
-        # Evaluate Stop Loss before Target for strict conservative modeling (no lookahead bias)
-        if float(o_row["low"]) <= sl_p:
-            exit_p = round(sl_p * (1.0 - config.SLIPPAGE_PCT), 2)
-            exit_ts = o_ts
-            exit_reason = f"SL Hit (-{int(config.S1_SL_PCT*100)}%)"
-            hit_exit = True
-            break
-        elif float(o_row["high"]) >= tgt_p:
-            exit_p = round(tgt_p * (1.0 - config.SLIPPAGE_PCT), 2)
-            exit_ts = o_ts
-            exit_reason = f"Target Hit (+{int(config.S1_TARGET_PCT*100)}%)"
-            hit_exit = True
-            break
-        elif o_ts.time() >= datetime.time(15, 15):
-            exit_p = round(float(o_row["close"]) * (1.0 - config.SLIPPAGE_PCT), 2)
-            exit_ts = o_ts
-            exit_reason = "EOD (15:15)"
-            hit_exit = True
-            break
-
-    is_open = False
-    if not hit_exit:
-        if sub_opt.index[-1].time() >= datetime.time(15, 15):
-            exit_p = round(float(sub_opt.iloc[-1]["close"]) * (1.0 - config.SLIPPAGE_PCT), 2)
-            exit_ts = sub_opt.index[-1]
-            exit_reason = "EOD (15:15)"
-        else:
-            is_open = True
-            exit_reason = "IN PROGRESS"
-            exit_p = round(float(sub_opt.iloc[-1]["close"]), 2)
-            exit_ts = sub_opt.index[-1]
-
-    gross = (exit_p - entry_p) * config.LOT_SIZE
-    charges = option_charges(entry_p * config.LOT_SIZE, exit_p * config.LOT_SIZE, target_date)
-    net = round(gross - charges, 2)
-
-    info.update({
-        "status": "TRADE_EXECUTED",
-        "trade_occurred": True,
-        "strategy": "Strategy 1: Nifty 15M Directional Breakout",
-        "symbol": sym,
-        "entry_time": entry_ts.strftime("%H:%M:%S") if hasattr(entry_ts, 'strftime') else str(entry_ts),
-        "exit_time": exit_ts.strftime("%H:%M:%S") if hasattr(exit_ts, 'strftime') else str(exit_ts),
-        "strike": strike,
-        "opt_type": opt_type,
-        "entry_p": entry_p,
-        "exit_p": exit_p,
-        "cost": cost,
-        "gross_pnl": round(gross, 2),
-        "charges": charges,
-        "net_pnl": net,
-        "exit_reason": exit_reason,
-        "data_feed": feed_label
-    })
-    return info
-
-def evaluate_strategy_2(df_banknifty: pd.DataFrame, target_date: datetime.date, api: SmartConnect = None) -> dict:
-    """
-    Strategy 2: BankNIFTY 15M Directional Breakout (Trend Aligned 100-pt OTM)
-    Morning 15-minute Box (09:15 - 09:30).
-    Filters: Box range <= 1.20% of spot open.
-    Triggers: Upper = box_high + 25.0, Lower = box_low - 25.0.
-    Trend Filter: Confirms Spot > 20-EMA for CE, Spot < 20-EMA for PE.
-    Strikes: 100-pt OTM.
-    Exits: +80% Target, -25% SL, 15:15 EOD.
-    """
-    if "ema_20" in df_banknifty.columns and "date" in df_banknifty.columns:
-        data = df_banknifty
-    else:
-        data = df_banknifty.copy()
-        data['timestamp'] = pd.to_datetime(data['timestamp']).dt.tz_localize(None)
-        data = data.sort_values("timestamp").reset_index(drop=True)
-        data['ema_20'] = data['close'].ewm(span=20, adjust=False).mean()
-        data['date'] = data['timestamp'].dt.date
-
-    day_bars = data[data['date'] == target_date].copy().reset_index(drop=True)
-    if day_bars.empty or len(day_bars) < 15:
-        return {"status": "NO_DATA", "trade_occurred": False, "reason": "No market data (holiday/weekend)"}
-
-    box_bars = day_bars[(day_bars["timestamp"].dt.time >= datetime.time(9, 15)) & (day_bars["timestamp"].dt.time <= datetime.time(9, 30))]
-    if len(box_bars) < 10:
-        return {"status": "INCOMPLETE", "trade_occurred": False, "reason": "15-minute box is forming"}
-
-    box_h = float(box_bars["high"].max())
-    box_l = float(box_bars["low"].min())
-    box_range = box_h - box_l
-    spot_open = float(box_bars["close"].iloc[0])
-    box_pct = (box_range / spot_open) * 100.0
-
-    u_trig = round(box_h + config.S2_BUFFER_PTS, 2)
-    l_trig = round(box_l - config.S2_BUFFER_PTS, 2)
-
-    info = {
-        "box_high": round(box_h, 2), "box_low": round(box_l, 2),
-        "box_range_pts": round(box_range, 2), "box_pct": round(box_pct, 2),
-        "upper_trigger": u_trig, "lower_trigger": l_trig
-    }
-
-    if box_pct > config.S2_MAX_BOX_PCT:
-        info["status"] = "FILTERED_WIDE_BOX"
-        info["trade_occurred"] = False
-        info["reason"] = f"Box width {box_range:.1f} pts ({box_pct:.2f}% > {config.S2_MAX_BOX_PCT:.2f}%). Filtered out to avoid chop."
-        return info
-
-    # 20-EMA pre-calculated with full historical warm-up
-    cutoff_h2, cutoff_m2 = map(int, getattr(config, "S2_ENTRY_CUTOFF", "13:00").split(":"))
-    post_bars = day_bars[(day_bars["timestamp"].dt.time > datetime.time(9, 30)) & (day_bars["timestamp"].dt.time <= datetime.time(cutoff_h2, cutoff_m2))]
-
-    trade_entry = None
-    for _, row in post_bars.iterrows():
-        c = float(row["close"])
-        ema = float(row["ema_20"])
-        ts = row["timestamp"]
-
-        if c >= u_trig and (not config.S2_USE_EMA_TREND or c > ema):
             atm = int(round(c / 100.0) * 100)
-            trade_entry = (ts, "CE", atm + config.S2_OTM_OFFSET)
-            break
-        elif c <= l_trig and (not config.S2_USE_EMA_TREND or c < ema):
-            atm = int(round(c / 100.0) * 100)
-            trade_entry = (ts, "PE", atm - config.S2_OTM_OFFSET)
+            trade_entry = (ts, "PE", atm - config.S1_OTM_OFFSET)
             break
 
     if not trade_entry:
@@ -486,10 +318,10 @@ def evaluate_strategy_2(df_banknifty: pd.DataFrame, target_date: datetime.date, 
         info["reason"] = f"Option premium INR {entry_p} exceeds budget limit (Cost: INR {cost:,.2f})."
         return info
 
-    tgt_p = entry_p * (1.0 + config.S2_TARGET_PCT)
-    sl_p = entry_p * (1.0 - config.S2_SL_PCT)
-    trig_pct = getattr(config, "S2_TRAIL_TRIGGER_PCT", 0.50)
-    floor_pct = getattr(config, "S2_TRAIL_FLOOR_PCT", 0.10)
+    tgt_p = entry_p * (1.0 + config.S1_TARGET_PCT)
+    sl_p = entry_p * (1.0 - config.S1_SL_PCT)
+    trig_pct = getattr(config, "S1_TRAIL_TRIGGER_PCT", 0.50)
+    floor_pct = getattr(config, "S1_TRAIL_FLOOR_PCT", 0.10)
     trig_p = round(entry_p * (1.0 + trig_pct), 2)
     floor_p = round(entry_p * (1.0 + floor_pct), 2)
     trailed = False
@@ -504,13 +336,13 @@ def evaluate_strategy_2(df_banknifty: pd.DataFrame, target_date: datetime.date, 
         if float(o_row["low"]) <= sl_p:
             exit_p = round(sl_p * (1.0 - config.SLIPPAGE_PCT), 2)
             exit_ts = o_ts
-            exit_reason = f"Profit Floor Hit (+{int(floor_pct*100)}%)" if trailed else f"SL Hit (-{int(config.S2_SL_PCT*100)}%)"
+            exit_reason = f"Profit Floor Hit (+{int(floor_pct*100)}%)" if trailed else f"SL Hit (-{int(config.S1_SL_PCT*100)}%)"
             hit_exit = True
             break
         elif float(o_row["high"]) >= tgt_p:
             exit_p = round(tgt_p * (1.0 - config.SLIPPAGE_PCT), 2)
             exit_ts = o_ts
-            exit_reason = f"Target Hit (+{int(config.S2_TARGET_PCT*100)}%)"
+            exit_reason = f"Target Hit (+{int(config.S1_TARGET_PCT*100)}%)"
             hit_exit = True
             break
         # Arm the new floor for subsequent candles.
@@ -544,7 +376,7 @@ def evaluate_strategy_2(df_banknifty: pd.DataFrame, target_date: datetime.date, 
     info.update({
         "status": "TRADE_EXECUTED",
         "trade_occurred": True,
-        "strategy": "Strategy 2: BankNIFTY 15M Directional Breakout",
+        "strategy": "Strategy 1: BankNIFTY 15M Directional Breakout",
         "symbol": sym,
         "entry_time": entry_ts.strftime("%H:%M:%S") if hasattr(entry_ts, 'strftime') else str(entry_ts),
         "exit_time": exit_ts.strftime("%H:%M:%S") if hasattr(exit_ts, 'strftime') else str(exit_ts),
@@ -561,7 +393,7 @@ def evaluate_strategy_2(df_banknifty: pd.DataFrame, target_date: datetime.date, 
     })
     return info
 
-def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, s3: dict, f1_summary: dict = None):
+def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, f1_summary: dict = None):
     print("\n" + "=" * 95)
     print(f"   OPTIONS + FUTURES PORTFOLIO DAILY RESULT CHECKER: {target_date.strftime('%A, %d-%b-%Y')}")
     print("=" * 95)
@@ -598,9 +430,8 @@ def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, s3
             print(f"   Reason: {s.get('reason', '')}")
         print("-" * 95)
 
-    print_strategy_box("STRATEGY 1: NIFTY 15M DIRECTIONAL BREAKOUT", s1)
-    print_strategy_box("STRATEGY 2: BANKNIFTY 15M DIRECTIONAL BREAKOUT", s2)
-    print_strategy_box("STRATEGY 3: NIFTY 1M PULLBACK OPTION SCALPER (PAPER ONLY)", s3)
+    print_strategy_box("STRATEGY 1: BANKNIFTY 15M DIRECTIONAL BREAKOUT", s1)
+    print_strategy_box("STRATEGY 2: NIFTY 1M PULLBACK OPTION SCALPER (PAPER ONLY)", s2)
 
     if f1_summary:
         print("[FUTURES F1: NIFTY 15M SMA 10/30 TREND (OVERNIGHT ON · ₹3.50L POOL)]")
@@ -626,9 +457,9 @@ def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, s3
         df_j = pd.DataFrame()
 
     strategies_list = [
-        ("Strategy 1", "Strategy 1: Nifty 15M Directional Breakout"),
-        ("Strategy 2", "Strategy 2: BankNIFTY 15M Directional Breakout"),
-        ("Pullback Scalper", "Strategy 3: Nifty 1M Pullback Scalper (Paper Only)"),
+        ("BankNIFTY 15M", "Strategy 1: BankNIFTY 15M Directional Breakout"),
+        ("Pullback Scalper", "Strategy 2: Nifty 1M Pullback Scalper (Paper Only)"),
+        ("Nifty 15M Directional", "Archived: Nifty 15M Breakout (Removed)"),
         ("Decoupled Asymmetric Strangle", "Archived: Nifty DAS Strangle (Removed)"),
     ]
 
@@ -696,7 +527,7 @@ def log_trade_to_journal(target_date, strategy_name: str, trade_res: dict):
     _log_trade(target_date, strategy_name, trade_res)
 
 def run():
-    parser = argparse.ArgumentParser(description="Options (S1-S3) & Futures (F1) Daily Result Checker")
+    parser = argparse.ArgumentParser(description="Options (S1-S2) & Futures (F1) Daily Result Checker")
     parser.add_argument("--date", type=str, default=None, help="Date to check (YYYY-MM-DD).")
     parser.add_argument("--telegram", action="store_true", default=True, help="Sync and push complete daily result summary to Telegram (default: True).")
     parser.add_argument("--no-telegram", action="store_true", help="Disable Telegram push.")
@@ -808,7 +639,7 @@ def run():
             t for t in today_live_trades
             if (
                 strat_full_name.lower() in str(t.get("strategy", "")).lower()
-                or strat_key.lower() == str(t.get("strategy", "")).lower()
+                or ("banknifty 15m" in strat_full_name.lower() and "banknifty 15m" in str(t.get("strategy", "")).lower())
                 or ("pullback" in strat_full_name.lower() and "pullback scalper" in str(t.get("strategy", "")).lower())
             )
         ]
@@ -842,21 +673,19 @@ def run():
             return {"status": "NO_DATA", "trade_occurred": False, "reason": "No market data available"}
         return eval_func(df_candles, target_date, api=api)
 
-    s1_res = get_strategy_evaluation("Strategy 1", "Strategy 1: Nifty 15M Directional Breakout", evaluate_strategy_1, df_all) if config.S1_ENABLED else {"status": "DISABLED", "trade_occurred": False, "reason": "Strategy disabled"}
-    s2_res = get_strategy_evaluation("Strategy 2", "Strategy 2: BankNIFTY 15M Directional Breakout", evaluate_strategy_2, df_bn) if config.S2_ENABLED else {"status": "DISABLED", "trade_occurred": False, "reason": "Strategy disabled"}
-    s3_res = get_strategy_evaluation("Strategy 3", "Strategy 3: Nifty 1M Pullback Scalper", evaluate_strategy_3, df_all) if config.S3_ENABLED else {"status": "DISABLED", "trade_occurred": False, "reason": "Strategy disabled"}
+    s1_res = get_strategy_evaluation("Strategy 1", "Strategy 1: BankNIFTY 15M Directional Breakout", evaluate_strategy_1, df_bn) if config.S1_ENABLED else {"status": "DISABLED", "trade_occurred": False, "reason": "Strategy disabled"}
+    s2_res = get_strategy_evaluation("Strategy 2", "Strategy 2: Nifty 1M Pullback Scalper", evaluate_strategy_2, df_all) if config.S2_ENABLED else {"status": "DISABLED", "trade_occurred": False, "reason": "Strategy disabled"}
 
     # Record any unrecorded simulation trades for option strategies that haven't traded yet today
     active_evals = []
-    if config.S1_ENABLED: active_evals.append(("Strategy 1: Nifty 15M Directional Breakout", s1_res))
-    if config.S2_ENABLED: active_evals.append(("Strategy 2: BankNIFTY 15M Directional Breakout", s2_res))
-    if config.S3_ENABLED: active_evals.append(("Strategy 3: Nifty 1M Pullback Scalper", s3_res))
+    if config.S1_ENABLED: active_evals.append(("Strategy 1: BankNIFTY 15M Directional Breakout", s1_res))
+    if config.S2_ENABLED: active_evals.append(("Strategy 2: Nifty 1M Pullback Scalper", s2_res))
 
     for s_name, s_res in active_evals:
         # Never reconcile or log in-progress / open live positions
         if s_res.get("is_open", False) or s_res.get("status") == "TRADE_IN_PROGRESS":
             continue
-        match_key = "pullback scalper" if "Pullback" in s_name else s_name.lower()
+        match_key = "pullback scalper" if "Pullback" in s_name else ("banknifty 15m" if "BankNIFTY" in s_name else s_name.lower())
         has_strat_trade = any(match_key in str(t.get("strategy", "")).lower() for t in today_live_trades)
         if not has_strat_trade and s_res.get("trade_occurred", False):
             trades_to_log = s_res["all_trades"] if ("all_trades" in s_res and len(s_res["all_trades"]) > 1) else [s_res]
@@ -975,7 +804,7 @@ def run():
         "open_note": open_note,
     }
 
-    print_portfolio_dashboard(target_date, s1_res, s2_res, s3_res, f1_summary=f1_summary)
+    print_portfolio_dashboard(target_date, s1_res, s2_res, f1_summary=f1_summary)
 
     # Mark day as audited ONLY if market session is finished (past date OR today >= 15:15 IST)
     now_ist = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=5, minutes=30)).replace(tzinfo=None)
