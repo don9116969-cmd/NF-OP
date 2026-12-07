@@ -79,6 +79,7 @@ def sync_and_update_candles(
     exchange: str = "NSE",
     instrument_name: str = None,
     lookback_days: int = 5,
+    refresh_overlap: bool = False,
 ) -> pd.DataFrame:
     os.makedirs(os.path.dirname(local_file), exist_ok=True)
     df_existing = pd.DataFrame()
@@ -152,7 +153,7 @@ def sync_and_update_candles(
             else:
                 df_combined = new_bars
 
-            df_combined.drop_duplicates(subset=["timestamp"], inplace=True)
+            df_combined.drop_duplicates(subset=["timestamp"], keep="last" if refresh_overlap else "first", inplace=True)
             df_combined.sort_values("timestamp", inplace=True)
             df_combined.reset_index(drop=True, inplace=True)
             df_combined.to_csv(local_file, index=False)
@@ -181,30 +182,32 @@ def sync_futures_candles(
     from src.utils.journal_manager import load_futures_state, save_futures_state
     f_state = load_futures_state()
 
+    if contract and str(contract["expiry_date"])[:10] == str(ref_date) and str(f_state.get("expiry_date", ""))[:10] > str(ref_date):
+        contract = get_active_futures_contract(ref_date, "NIFTY", exclude_expiry_today=True)
     if contract and api:
+        from tempfile import TemporaryDirectory
         prev_sym = f_state.get("active_symbol")
-        contract_changed = bool(prev_sym and prev_sym != contract["symbol"])
-        if contract_changed and os.path.exists(local_file):
-            # Avoid artificial basis jump when rolling to next-month contract: pull fresh history of new contract
-            try:
-                os.remove(local_file)
-            except OSError:
-                pass
-        df_fut = sync_and_update_candles(
-            api,
-            local_file=local_file,
-            symbol_token=contract["token"],
-            exchange=contract.get("exch_seg", "NFO"),
-            instrument_name=contract["symbol"],
-            lookback_days=25,
-        )
-        if not contract_changed or f_state.get("active_symbol") != contract["symbol"]:
-            f_state["active_symbol"] = contract["symbol"]
-            f_state["active_token"] = str(contract["token"])
-            f_state["expiry_date"] = str(contract["expiry_date"])
+        changed = prev_sym != contract["symbol"]
+        kwargs = dict(symbol_token=contract["token"], exchange=contract.get("exch_seg", "NFO"),
+                      instrument_name=contract["symbol"], lookback_days=25, refresh_overlap=True)
+        if changed:
+            directory = os.path.dirname(os.path.abspath(local_file))
+            os.makedirs(directory, exist_ok=True)
+            with TemporaryDirectory(dir=directory) as staging:
+                staged = os.path.join(staging, "candles.csv")
+                df_fut = sync_and_update_candles(api, local_file=staged, **kwargs)
+                if df_fut.empty:
+                    return df_fut, contract
+                os.replace(staged, local_file)
+            f_state.update(active_symbol=contract["symbol"], active_token=str(contract["token"]),
+                           expiry_date=str(contract["expiry_date"]))
             save_futures_state(f_state)
+        else:
+            df_fut = sync_and_update_candles(api, local_file=local_file, **kwargs)
         return df_fut, contract
 
+    if not contract or contract["symbol"] != f_state.get("active_symbol"):
+        return pd.DataFrame(), None
     df_local = pd.read_csv(local_file) if os.path.exists(local_file) else pd.DataFrame()
     if not df_local.empty and "timestamp" in df_local.columns:
         df_local["timestamp"] = pd.to_datetime(df_local["timestamp"], errors="coerce").dt.tz_localize(None)

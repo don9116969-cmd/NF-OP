@@ -182,6 +182,8 @@ def _build_closed_trade_record(
     slip_pts: float,
 ) -> Dict[str, Any]:
     direction = str(pos.get("opt_type", "LONG")).upper()
+    lot_size = int(pos.get("lot_size") or lot_size)
+    lots = int(pos.get("lots") or lots)
     entry_p = float(pos["entry_p"])
     if direction == "LONG":
         exit_p = round(float(exit_raw) - slip_pts, 2)
@@ -195,12 +197,12 @@ def _build_closed_trade_record(
         sell_val = entry_p * lot_size * lots
 
     exit_date = exit_dt.date() if isinstance(exit_dt, datetime.datetime) else pd.to_datetime(exit_dt).date()
-    charges = futures_charges(buy_val, sell_val, exit_date, lots=lots)
-    net = round(gross - charges, 2)
-
     e_dt = pos["entry_time"]
     if isinstance(e_dt, str):
         e_dt = datetime.datetime.fromisoformat(e_dt.replace("Z", ""))
+
+    charges = futures_charges(buy_val, sell_val, exit_date if direction == "LONG" else e_dt.date(), lots=lots)
+    net = round(gross - charges, 2)
 
     return {
         "date": str(exit_date),
@@ -271,7 +273,8 @@ def step_futures_bars(
     df1["timestamp"] = pd.to_datetime(df1["timestamp"]).dt.tz_localize(None)
     df1 = df1.dropna(subset=["timestamp"]).drop_duplicates("timestamp", keep="last").sort_values("timestamp")
     floor_now = pd.Timestamp(now_dt).tz_localize(None).floor("min")
-    df1 = df1[df1["timestamp"] < floor_now].reset_index(drop=True)
+    minutes = df1["timestamp"].dt.hour * 60 + df1["timestamp"].dt.minute
+    df1 = df1[(df1["timestamp"] < floor_now) & minutes.between(555, 929)].reset_index(drop=True)
     if df1.empty:
         return pos, opened_events, closed_events, last_1m_ts, last_15m_ts
 
@@ -306,6 +309,8 @@ def step_futures_bars(
         if not prev_df.empty:
             prev_bar_date = pd.Timestamp(prev_df["timestamp"].iloc[-1]).date()
 
+    from collections import deque
+    pending_closes = deque(sorted(sig_by_close_ts))
     new_last_1m = last_1m_ts
     new_last_15m = last_15m_ts
 
@@ -363,8 +368,8 @@ def step_futures_bars(
 
     def _trigger_signals_up_to(limit_ts: pd.Timestamp, fill_raw_override: Optional[float] = None, exec_dt_override: Optional[datetime.datetime] = None):
         nonlocal pos, new_last_15m
-        due = sorted(k for k in sig_by_close_ts.keys() if k <= limit_ts)
-        for close_k in due:
+        while pending_closes and pending_closes[0] <= limit_ts:
+            close_k = pending_closes.popleft()
             r15 = sig_by_close_ts.pop(close_k)
             new_last_15m = pd.Timestamp(r15["timestamp"]).to_pydatetime()
             sig = int(r15["signal"])
@@ -411,7 +416,7 @@ def step_futures_bars(
                 pos = None
             elif (pos_dir == 1 and b_low <= sl_p) or (pos_dir == -1 and b_high >= sl_p):
                 closed = _build_closed_trade_record(
-                    pos, sl_p, b_dt, f"SL Hit ({config.F1_ATR_SL_MULT:.1f}x ATR)", lot_sz, n_lots, slip
+                    pos, min(b_open, sl_p) if pos_dir == 1 else max(b_open, sl_p), b_dt, f"SL Hit ({config.F1_ATR_SL_MULT:.1f}x ATR)", lot_sz, n_lots, slip
                 )
                 closed_events.append(closed)
                 pos = None
@@ -420,8 +425,8 @@ def step_futures_bars(
         new_last_1m = b_dt
 
     # Evaluate any 15m bar whose close_ts is <= floor_now (e.g., exact 10:15:00 when 10:14 just finished!)
-    if sig_by_close_ts:
-        last_close_val = live_ltp if (live_ltp is not None and live_ltp > 0) else float(df1["close"].iloc[-1])
+    if pending_closes and live_ltp is not None and live_ltp > 0 and datetime.time(9, 15) <= floor_now.time() < datetime.time(15, 30):
+        last_close_val = live_ltp
         _trigger_signals_up_to(floor_now, fill_raw_override=last_close_val, exec_dt_override=now_dt)
 
     # Check live LTP between 1m bars for instant real-time SL trigger
@@ -432,7 +437,7 @@ def step_futures_bars(
         sl_p = float(pos["sl_p"])
         if (pos_dir == 1 and live_ltp <= sl_p) or (pos_dir == -1 and live_ltp >= sl_p):
             closed = _build_closed_trade_record(
-                pos, sl_p, now_dt, f"SL Hit ({config.F1_ATR_SL_MULT:.1f}x ATR)", lot_sz, n_lots, slip
+                pos, live_ltp, now_dt, f"SL Hit ({config.F1_ATR_SL_MULT:.1f}x ATR)", lot_sz, n_lots, slip
             )
             closed_events.append(closed)
             pos = None

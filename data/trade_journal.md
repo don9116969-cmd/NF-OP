@@ -1,6 +1,6 @@
 # 📈 Live Options + Futures Trading Journal & Paper Execution Log
 
-*Last Updated: 2026-12-07 09:24:09 IST*
+*Last Updated: 2026-12-07 19:17:20 IST*
 
 ---
 
@@ -14,10 +14,10 @@
 ## 📊 Options Core Performance Summary (S1, S2, S3 Paper-Only)
 
 - **Starting Options Pool**: INR 38,000.00
-- **Total Executed Option Trades**: 76
-- **Win Rate**: 51.3% (39 Wins / 37 Losses)
-- **Net Realized Options PnL**: **INR +34,417.45**
-- **Current Options Balance**: **INR +72,417.45** (+90.6% Return)
+- **Total Executed Option Trades**: 77
+- **Win Rate**: 50.6% (39 Wins / 38 Losses)
+- **Net Realized Options PnL**: **INR +32,488.30**
+- **Current Options Balance**: **INR +70,488.30** (+85.5% Return)
 
 ---
 
@@ -121,4 +121,5 @@
 | 2026-12-04 | Strategy 4: Nifty 1M Pullback Scalper | PE | NIFTY08DEC2625550PE | 09:23:33 | 09:24:38 | ₹139.23 | ₹122.60 | ₹9049.95 | **-₹1147.53** | SL Hit (-11%) | BSM Fallback |
 | 2026-12-04 | Strategy 2: BankNIFTY 15M Directional Breakout | PE | BANKNIFTY29DEC2660400PE | 10:06:47 | 10:10:43 | ₹308.43 | ₹230.16 | ₹9252.90 | **-₹2412.73** | SL Hit (-25%) | Angel One Real Traded LTP (BANKNIFTY29DEC2660400PE) |
 | 2026-12-07 | Strategy 3: Nifty 1M Pullback Scalper | CE | NIFTY08DEC2625800CE | 09:21:36 | 09:23:56 | ₹117.33 | ₹103.32 | ₹7626.45 | **-₹974.18** | SL Hit (-11.5%) | Real Option Tick |
+| 2026-12-07 | Strategy 2: BankNIFTY 15M Directional Breakout | PE | 61600 | 09:58:00 | 15:15:00 | ₹304.16 | ₹242.03 | ₹9124.80 | **-₹1929.15** | EOD (15:15) | Real Option Tick |
 

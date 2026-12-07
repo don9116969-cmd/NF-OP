@@ -151,7 +151,14 @@ def option_charges(buy_value, sell_value, trade_date, legs=1):
 def futures_charges(buy_value, sell_value, trade_date, lots=1):
     """Estimated round-trip NSE F&O statutory charges & brokerage for NIFTY Futures, in rupees."""
     date_key = str(trade_date)[:10]
-    stt_rate = 0.0002 if date_key >= "2024-10-01" else 0.000125
+    if date_key >= "2026-04-01":
+        stt_rate = 0.0005
+    elif date_key >= "2024-10-01":
+        stt_rate = 0.0002
+    elif date_key >= "2023-04-01":
+        stt_rate = 0.000125
+    else:
+        stt_rate = 0.0001
     turnover = float(buy_value) + float(sell_value)
     brokerage = 2 * lots * config.BROKERAGE_PER_ORDER
     exchange = turnover * 0.000019

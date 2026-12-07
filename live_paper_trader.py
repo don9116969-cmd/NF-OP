@@ -21,7 +21,7 @@ import json
 import argparse
 import pandas as pd
 import numpy as np
-from datetime import datetime, timezone, timedelta, time as dtime
+from datetime import date, datetime, timezone, timedelta, time as dtime
 from dotenv import load_dotenv
 
 try:
@@ -329,7 +329,7 @@ class LiveTriPaperTrader:
 
     def on_futures_entry(self, pos: dict):
         """Persists overnight Futures F1 entry, captures depth, updates markdown, and pushes to git."""
-        pos["entry_depth"] = self.capture_depth(pos, "ask")
+        pos["entry_depth"] = self.capture_depth(pos, "bid" if pos.get("direction") == "SHORT" else "ask")
         pos["strategy_name"] = config.F1_STRATEGY_NAME
         self.active_positions["f1"] = pos
         self.save_active_positions()
@@ -351,20 +351,21 @@ class LiveTriPaperTrader:
         tr_log["signal_time"] = pos.get("signal_time", tr_log.get("signal_time", ""))
         tr_log["entry_alert_accepted"] = pos.get("entry_alert_accepted")
         tr_log["entry_depth"] = pos.get("entry_depth")
-        tr_log["exit_depth"] = self.capture_depth(pos, "bid")
+        tr_log["exit_depth"] = self.capture_depth(pos, "ask" if tr_log["direction"] == "SHORT" else "bid")
         contract = pos.get("contract") or {}
         token = str(contract.get("token", ""))
-        ask = (pos.get("entry_depth") or {}).get("quotes", {}).get(token)
-        bid = tr_log["exit_depth"]["quotes"].get(token)
-        if ask and bid and pos.get("entry_alert_accepted") and tr_log.get("exit_alert_accepted"):
+        entry_quote = (pos.get("entry_depth") or {}).get("quotes", {}).get(token)
+        exit_quote = tr_log["exit_depth"]["quotes"].get(token)
+        expected_side = "bid" if tr_log["direction"] == "SHORT" else "ask"
+        if (pos.get("entry_depth") or {}).get("side") == expected_side and entry_quote and exit_quote and pos.get("entry_alert_accepted") and tr_log.get("exit_alert_accepted"):
             qty = int(tr_log.get("lot_size", config.LOT_SIZE)) * int(tr_log.get("lots", config.FUTURES_LOTS))
             direction = str(tr_log.get("direction", "LONG")).upper()
             if direction == "LONG":
-                buy_v, sell_v = float(ask) * qty, float(bid) * qty
+                buy_v, sell_v = float(entry_quote) * qty, float(exit_quote) * qty
             else:
-                sell_v, buy_v = float(bid) * qty, float(ask) * qty
+                sell_v, buy_v = float(entry_quote) * qty, float(exit_quote) * qty
             tr_log["quoted_net_pnl"] = round(
-                sell_v - buy_v - futures_charges(buy_v, sell_v, tr_log["date"], lots=int(tr_log.get("lots", 1))),
+                sell_v - buy_v - futures_charges(buy_v, sell_v, tr_log["entry_date"] if direction == "SHORT" else tr_log["date"], lots=int(tr_log.get("lots", 1))),
                 2,
             )
         tr_log["record_type"] = "forward_paper"
@@ -1068,11 +1069,13 @@ class LiveTriPaperTrader:
             pos_contract = cur_pos.get("contract") or {}
             pos_exp_raw = pos_contract.get("expiry_date") or pos_contract.get("expiry")
             exp_dt = None
-            if isinstance(pos_exp_raw, datetime.date):
+            if isinstance(pos_exp_raw, datetime):
+                exp_dt = pos_exp_raw.date()
+            elif isinstance(pos_exp_raw, date):
                 exp_dt = pos_exp_raw
             elif pos_exp_raw:
                 try:
-                    exp_dt = datetime.date.fromisoformat(str(pos_exp_raw)[:10])
+                    exp_dt = date.fromisoformat(str(pos_exp_raw)[:10])
                 except Exception:
                     try:
                         exp_dt = datetime.strptime(str(pos_exp_raw), "%d%b%Y").date()
@@ -1080,7 +1083,7 @@ class LiveTriPaperTrader:
                         exp_dt = None
 
             roll_h, roll_m = map(int, config.F1_ROLLOVER_TIME.split(":"))
-            if exp_dt is not None and today_date >= exp_dt and ist_now.time() >= dtime(roll_h, roll_m):
+            if exp_dt is not None and (today_date > exp_dt or (today_date == exp_dt and ist_now.time() >= dtime(roll_h, roll_m))):
                 next_c = get_active_futures_contract(today_date, "NIFTY", exclude_expiry_today=True)
                 if next_c and next_c["symbol"] != pos_contract.get("symbol"):
                     old_raw = None
@@ -1091,8 +1094,18 @@ class LiveTriPaperTrader:
                                 old_raw = float(ltp_o["data"]["ltp"])
                         except Exception:
                             pass
-                    if old_raw is None:
-                        old_raw = float(df_fut_1m["close"].iloc[-1])
+                    new_raw = None
+                    if self.smart_api and next_c.get("token"):
+                        try:
+                            ltp_n = self.smart_api.ltpData(next_c.get("exch_seg", "NFO"), next_c["symbol"], str(next_c["token"]))
+                            if ltp_n and ltp_n.get("status") and ltp_n.get("data") and float(ltp_n["data"].get("ltp", 0)) > 0:
+                                new_raw = float(ltp_n["data"]["ltp"])
+                        except Exception:
+                            pass
+
+                    if old_raw is None or new_raw is None:
+                        print("[WARN] F1 rollover pending quotes for both contracts")
+                        return
 
                     lot_sz = int(cur_pos.get("lot_size", config.LOT_SIZE))
                     n_lots = int(cur_pos.get("lots", config.FUTURES_LOTS))
@@ -1120,19 +1133,11 @@ class LiveTriPaperTrader:
                         print(f"[WARN] Failed to send F1 rollover exit alert: {e}")
                     self.on_futures_exit(closed)
 
-                    new_raw = old_raw
-                    if self.smart_api and next_c.get("token"):
-                        try:
-                            ltp_n = self.smart_api.ltpData(next_c.get("exch_seg", "NFO"), next_c["symbol"], str(next_c["token"]))
-                            if ltp_n and ltp_n.get("status") and ltp_n.get("data") and float(ltp_n["data"].get("ltp", 0)) > 0:
-                                new_raw = float(ltp_n["data"]["ltp"])
-                        except Exception:
-                            pass
-
                     basis_diff = new_raw - old_raw
                     direction = str(closed["direction"]).upper()
                     new_entry = round((new_raw + slip) if direction == "LONG" else (new_raw - slip), 2)
                     new_sl = round(float(cur_pos.get("sl_p", 0.0)) + basis_diff, 2)
+                    new_lot_size = int(next_c.get("lotsize") or lot_sz)
                     new_pos = {
                         "signal_time": ist_now.isoformat(),
                         "entry_time": ist_now,
@@ -1153,7 +1158,7 @@ class LiveTriPaperTrader:
                         "high_p": new_entry,
                         "low_p": new_entry,
                         "lots": n_lots,
-                        "lot_size": lot_sz,
+                        "lot_size": new_lot_size,
                         "overnight": True,
                         "data_feed": f"Angel One Real Futures ({next_c['symbol']} Rollover)",
                     }
@@ -1167,7 +1172,7 @@ class LiveTriPaperTrader:
                             rsi_val=float(new_pos.get("rsi_entry", 50.0)),
                             atr_val=float(new_pos.get("atr_entry", 0.0)),
                             lots=n_lots,
-                            qty=lot_sz,
+                            qty=new_lot_size * n_lots,
                             margin_cost=new_pos["cost"],
                             pool_capital=config.FUTURES_INITIAL_CAPITAL,
                             time_str=ist_now.strftime("%H:%M:%S"),
@@ -1177,12 +1182,12 @@ class LiveTriPaperTrader:
                         print(f"[WARN] Failed to send F1 rollover entry alert: {e}")
                     self.on_futures_entry(new_pos)
 
-                    f_state["active_symbol"] = next_c["symbol"]
-                    f_state["active_token"] = str(next_c["token"])
-                    f_state["expiry_date"] = str(next_c["expiry_date"])
-                    save_futures_state(f_state)
                     sync_futures_candles(self.smart_api, today_date, exclude_expiry_today=True)
                     return
+
+        if cur_pos and contract and cur_pos.get("symbol") and contract.get("symbol") != cur_pos["symbol"]:
+            print("[WARN] F1 waiting for candles from the held contract")
+            return
 
         # 2. Fetch live LTP for Futures SL & bar-close accuracy
         live_ltp = None
@@ -1207,8 +1212,33 @@ class LiveTriPaperTrader:
             live_ltp=live_ltp,
         )
 
-        # Process exits strictly before entries (handles Reversal cleanly)
+        def record_entry(entry):
+            e_dt = entry["entry_time"]
+            try:
+                entry["entry_alert_accepted"] = send_futures_entry_alert(
+                    strategy=config.F1_STRATEGY_NAME,
+                    symbol=str(entry.get("symbol", "NIFTYFUT")),
+                    direction=str(entry.get("direction", "LONG")),
+                    entry_p=float(entry.get("entry_p", 0.0)),
+                    sl_p=float(entry.get("sl_p", 0.0)),
+                    rsi_val=float(entry.get("rsi_entry", 50.0)),
+                    atr_val=float(entry.get("atr_entry", 0.0)),
+                    lots=int(entry.get("lots", config.FUTURES_LOTS)),
+                    qty=int(entry.get("lot_size", config.LOT_SIZE)),
+                    margin_cost=float(entry.get("cost", config.FUTURES_MARGIN_PER_LOT)),
+                    pool_capital=config.FUTURES_INITIAL_CAPITAL,
+                    time_str=e_dt.strftime("%H:%M:%S") if hasattr(e_dt, "strftime") else str(e_dt),
+                    date_str=e_dt.strftime("%Y-%m-%d") if hasattr(e_dt, "strftime") else str(today_date),
+                )
+            except Exception as e:
+                print(f"[WARN] Failed to send F1 entry alert: {e}")
+            self.on_futures_entry(entry)
+        pending_entries = iter(opened_events)
+        entry = next(pending_entries, None)
         for tr_close in closed_events:
+            if entry and entry["signal_time"] == tr_close.get("signal_time"):
+                record_entry(entry)
+                entry = next(pending_entries, None)
             try:
                 tr_close["exit_alert_accepted"] = send_futures_exit_alert(
                     strategy=config.F1_STRATEGY_NAME,
@@ -1229,27 +1259,8 @@ class LiveTriPaperTrader:
                 print(f"[WARN] Failed to send F1 exit alert: {e}")
             self.on_futures_exit(tr_close)
 
-        if opened_events and new_pos is not None:
-            e_dt = new_pos["entry_time"]
-            try:
-                new_pos["entry_alert_accepted"] = send_futures_entry_alert(
-                    strategy=config.F1_STRATEGY_NAME,
-                    symbol=str(new_pos.get("symbol", "NIFTYFUT")),
-                    direction=str(new_pos.get("direction", "LONG")),
-                    entry_p=float(new_pos.get("entry_p", 0.0)),
-                    sl_p=float(new_pos.get("sl_p", 0.0)),
-                    rsi_val=float(new_pos.get("rsi_entry", 50.0)),
-                    atr_val=float(new_pos.get("atr_entry", 0.0)),
-                    lots=int(new_pos.get("lots", config.FUTURES_LOTS)),
-                    qty=int(new_pos.get("lot_size", config.LOT_SIZE)),
-                    margin_cost=float(new_pos.get("cost", config.FUTURES_MARGIN_PER_LOT)),
-                    pool_capital=config.FUTURES_INITIAL_CAPITAL,
-                    time_str=e_dt.strftime("%H:%M:%S") if hasattr(e_dt, "strftime") else str(e_dt),
-                    date_str=e_dt.strftime("%Y-%m-%d") if hasattr(e_dt, "strftime") else str(today_date),
-                )
-            except Exception as e:
-                print(f"[WARN] Failed to send F1 entry alert: {e}")
-            self.on_futures_entry(new_pos)
+        if entry is not None and new_pos is not None:
+            record_entry(new_pos)
         elif new_pos is not None and not opened_events:
             self.active_positions["f1"] = new_pos
             if cur_pos is None or (cur_pos.get("high_p") != new_pos.get("high_p") or cur_pos.get("low_p") != new_pos.get("low_p")):
@@ -1350,7 +1361,7 @@ class LiveTriPaperTrader:
                     df_fut, fut_contract = sync_futures_candles(self.smart_api, today_date)
                 except Exception as e:
                     print(f"[WARN] Nifty Futures candle sync error: {e}")
-                    df_fut = pd.read_csv(FUTURES_CANDLE_FILE) if os.path.exists(FUTURES_CANDLE_FILE) else pd.DataFrame()
+                    df_fut = pd.DataFrame()
 
             if df_all.empty and df_bn.empty and df_fut.empty:
                 time.sleep(30)
