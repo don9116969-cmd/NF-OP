@@ -380,7 +380,7 @@ def evaluate_strategy_1(df_banknifty: pd.DataFrame, target_date: datetime.date, 
         "symbol": sym,
         "entry_time": entry_ts.strftime("%H:%M:%S") if hasattr(entry_ts, 'strftime') else str(entry_ts),
         "exit_time": exit_ts.strftime("%H:%M:%S") if hasattr(exit_ts, 'strftime') else str(exit_ts),
-        "strike": strike,
+        "strike": sym if sym else strike,
         "opt_type": opt_type,
         "entry_p": entry_p,
         "exit_p": exit_p,
@@ -459,7 +459,7 @@ def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, f1
     strategies_list = [
         ("BankNIFTY 15M", "Strategy 1: BankNIFTY 15M Directional Breakout"),
         ("Pullback Scalper", "Strategy 2: Nifty 1M Pullback Scalper (Paper Only)"),
-        ("Nifty 15M Directional", "Archived: Nifty 15M Breakout (Removed)"),
+        (r"\bNifty 15M", "Archived: Nifty 15M Breakout (Removed)"),
         ("Decoupled Asymmetric Strangle", "Archived: Nifty DAS Strangle (Removed)"),
     ]
 
@@ -690,24 +690,27 @@ def run():
         if not has_strat_trade and s_res.get("trade_occurred", False):
             trades_to_log = s_res["all_trades"] if ("all_trades" in s_res and len(s_res["all_trades"]) > 1) else [s_res]
             for sub_tr in trades_to_log:
+                sub_tr = dict(sub_tr)
+                if args.telegram and not args.no_telegram:
+                    # Send immediate Telegram notification for reconciled trades only when Telegram is enabled
+                    sym_lbl = str(sub_tr.get("symbol") or sub_tr.get("strike", ""))
+                    try:
+                        from src.notifications.notifier import send_trade_exit_alert
+                        sub_tr["exit_alert_accepted"] = send_trade_exit_alert(
+                            strategy=s_name,
+                            exit_reason=f"Historical reconstruction - {sub_tr.get('exit_reason', 'audit')}",
+                            gross_pnl=float(sub_tr.get("gross_pnl", 0.0)),
+                            charges=float(sub_tr.get("charges", 0.0)),
+                            net_pnl=float(sub_tr.get("net_pnl", 0.0)),
+                            details=f"{sym_lbl} | Entry: Rs {float(sub_tr.get('entry_p', 0)):.2f} ({sub_tr.get('entry_time', '')}) -> Exit: Rs {float(sub_tr.get('exit_p', 0)):.2f} ({sub_tr.get('exit_time', '')})",
+                            time_str=str(sub_tr.get("exit_time", "")),
+                            date_str=str(target_date),
+                            entry_time=str(sub_tr.get("entry_time", "")),
+                            strike=sym_lbl
+                        )
+                    except Exception as e:
+                        print(f"[WARN] Failed to send reconciled trade alert: {e}")
                 log_trade_to_journal(target_date, s_name, sub_tr)
-                # Send immediate Telegram notification for reconciled trades so user is never left uninformed!
-                try:
-                    from src.notifications.notifier import send_trade_exit_alert
-                    send_trade_exit_alert(
-                        strategy=s_name,
-                        exit_reason=f"Historical reconstruction - {sub_tr.get('exit_reason', 'audit')}",
-                        gross_pnl=float(sub_tr.get("gross_pnl", 0.0)),
-                        charges=float(sub_tr.get("charges", 0.0)),
-                        net_pnl=float(sub_tr.get("net_pnl", 0.0)),
-                        details=f"{sub_tr.get('symbol', sub_tr.get('strike', ''))} | Entry: Rs {float(sub_tr.get('entry_p', 0)):.2f} ({sub_tr.get('entry_time', '')}) -> Exit: Rs {float(sub_tr.get('exit_p', 0)):.2f} ({sub_tr.get('exit_time', '')})",
-                        time_str=str(sub_tr.get("exit_time", "")),
-                        date_str=str(target_date),
-                        entry_time=str(sub_tr.get("entry_time", "")),
-                        strike=str(sub_tr.get("strike", ""))
-                    )
-                except Exception as e:
-                    print(f"[WARN] Failed to send reconciled trade alert: {e}")
 
     from src.utils.journal_manager import (
         load_active_positions,

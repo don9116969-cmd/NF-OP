@@ -646,13 +646,14 @@ class LivePaperTrader:
 
             c = float(breakout_bar["close"])
             candle_ts = pd.to_datetime(breakout_bar["timestamp"]).to_pydatetime()
-            if ist_now - candle_ts > timedelta(minutes=2):
+            # Allow up to 5 minutes grace for Angel One candle publication lag and strike scan latency
+            if ist_now - candle_ts > timedelta(minutes=5):
                 return
             atm = int(round(c / 100.0) * 100)
             dte_y = max(1e-4, get_banknifty_dte(candle_ts, today_date))
 
-            # Dynamic strike scan for affordable BankNifty contract
-            offsets = list(range(config.S1_OTM_OFFSET, 3600, 100))
+            # Dynamic strike scan for affordable BankNifty contract (matching full 7000-pt OTM depth)
+            offsets = list(range(config.S1_OTM_OFFSET, 7100, 100))
             chosen_strike = None
             chosen_c_opt = None
             chosen_p = None
@@ -666,13 +667,23 @@ class LivePaperTrader:
                 cand_feed = "Mathematical (BSM)"
 
                 if self.smart_api and cand_opt and cand_opt.get("token"):
-                    try:
-                        ltp_res = self.smart_api.ltpData(cand_opt.get("exch_seg", "NFO"), cand_opt["symbol"], str(cand_opt["token"]))
-                        if ltp_res and ltp_res.get("status") and ltp_res.get("data") and float(ltp_res["data"].get("ltp", 0)) > 0:
-                            cand_p = round(float(ltp_res["data"]["ltp"]) * (1.0 + config.SLIPPAGE_PCT), 2)
-                            cand_feed = f"Angel One Real Traded LTP ({cand_opt['symbol']})"
-                    except Exception:
-                        pass
+                    for ltp_attempt in range(2):
+                        try:
+                            time.sleep(0.18)
+                            ltp_res = self.smart_api.ltpData(cand_opt.get("exch_seg", "NFO"), cand_opt["symbol"], str(cand_opt["token"]))
+                            if ltp_res and ltp_res.get("status") and ltp_res.get("data") and float(ltp_res["data"].get("ltp", 0)) > 0:
+                                cand_p = round(float(ltp_res["data"]["ltp"]) * (1.0 + config.SLIPPAGE_PCT), 2)
+                                cand_feed = f"Angel One Real Traded LTP ({cand_opt['symbol']})"
+                                break
+                            if ltp_res and "exceeding access rate" in str(ltp_res) and ltp_attempt == 0:
+                                time.sleep(1.0)
+                                continue
+                            break
+                        except Exception as e:
+                            if "exceeding access rate" in str(e) and ltp_attempt == 0:
+                                time.sleep(1.0)
+                                continue
+                            break
 
                 if cand_p is None and self.smart_api and cand_opt:
                     df_o = fetch_real_option_candles(self.smart_api, cand_opt, candle_ts - timedelta(minutes=5), ist_now)
@@ -1079,9 +1090,10 @@ class LivePaperTrader:
                 time.sleep(30)
                 continue
 
+            eval_now = get_ist_now()
             if not df_all.empty:
                 df_all["timestamp"] = pd.to_datetime(df_all["timestamp"]).dt.tz_localize(None)
-                df_all = df_all[df_all["timestamp"] < pd.Timestamp(ist_now).floor("min")]
+                df_all = df_all[df_all["timestamp"] < pd.Timestamp(eval_now).floor("min")]
                 day_candles = df_all[df_all["timestamp"].dt.date == today_date]
                 spot = float(day_candles["close"].iloc[-1]) if not day_candles.empty else self.get_nifty_spot_price()
             else:
@@ -1089,7 +1101,7 @@ class LivePaperTrader:
 
             if not df_bn.empty:
                 df_bn["timestamp"] = pd.to_datetime(df_bn["timestamp"]).dt.tz_localize(None)
-                df_bn = df_bn[df_bn["timestamp"] < pd.Timestamp(ist_now).floor("min")]
+                df_bn = df_bn[df_bn["timestamp"] < pd.Timestamp(eval_now).floor("min")]
                 day_bn_candles = df_bn[df_bn["timestamp"].dt.date == today_date]
                 bn_spot = float(day_bn_candles["close"].iloc[-1]) if not day_bn_candles.empty else self.get_banknifty_spot_price()
             else:
@@ -1098,23 +1110,28 @@ class LivePaperTrader:
             # Execute real-time tracking across Options Core + Futures F1
             if config.S1_ENABLED and self.target_strategy in ["all", "options", "s1", "directional"] and not df_bn.empty:
                 try:
-                    self.process_live_strategy_1(df_bn, today_date, ist_now, bn_spot)
+                    self.process_live_strategy_1(df_bn, today_date, eval_now, bn_spot)
                 except Exception as e:
                     print(f"[WARN] Strategy 1 live error: {e}")
 
             if config.S2_ENABLED and self.target_strategy in ["all", "options", "s2", "scalper"] and not df_all.empty:
                 try:
-                    self.process_live_strategy_2(df_all, today_date, ist_now, spot)
+                    self.process_live_strategy_2(df_all, today_date, eval_now, spot)
                 except Exception as e:
                     print(f"[WARN] Strategy 2 (Paper Only) live error: {e}")
 
             if config.F1_ENABLED and self.target_strategy in ["all", "futures", "f1"] and not df_fut.empty:
                 try:
-                    self.process_live_futures_f1(df_fut, today_date, ist_now, contract=fut_contract)
+                    self.process_live_futures_f1(df_fut, today_date, eval_now, contract=fut_contract)
                 except Exception as e:
                     print(f"[WARN] Futures F1 live error: {e}")
 
-            time.sleep(60)
+            # Align next poll near :05s past the minute so 1m candle closes never drift across boundaries
+            wake_now = get_ist_now()
+            sleep_secs = (60 - wake_now.second) + 5 - (wake_now.microsecond / 1_000_000.0)
+            if sleep_secs <= 1.0:
+                sleep_secs += 60.0
+            time.sleep(max(2.0, min(65.0, sleep_secs)))
 
         # Market Close Procedure at 15:05 IST
         print("[MARKET CLOSE] Squareoff time reached (15:05 IST). Closing Options & auditing EOD...")
@@ -1174,40 +1191,80 @@ class LivePaperTrader:
 
         daily_net = 0.0
         trades_today = 0
-        has_live_trades_today = False
+        today_j = pd.DataFrame()
         if os.path.exists("data/trade_journal.csv"):
             try:
                 df_j = pd.read_csv("data/trade_journal.csv")
                 if not df_j.empty and "date" in df_j.columns and "net_pnl" in df_j.columns:
                     today_j = df_j[df_j["date"].astype(str).str[:10] == str(today)[:10]]
                     if not today_j.empty:
-                        has_live_trades_today = True
                         trades_today = len(today_j)
                         daily_net = round(float(today_j["net_pnl"].sum()), 2)
             except Exception:
+                today_j = pd.DataFrame()
+
+        today_strat_text = today_j["strategy"].astype(str).str.lower() if not today_j.empty and "strategy" in today_j.columns else pd.Series(dtype=str)
+        has_s1_today = bool(today_strat_text.str.contains("banknifty 15m", na=False).any()) if not today_strat_text.empty else False
+        has_s2_today = bool(today_strat_text.str.contains("pullback scalper", na=False).any()) if not today_strat_text.empty else False
+
+        # Per-strategy EOD reconciliation: catch any active strategy missed live even if sibling strategies traded
+        missing_evals = []
+        if not df_bn.empty:
+            df_bn["timestamp"] = pd.to_datetime(df_bn["timestamp"]).dt.tz_localize(None)
+            if config.S1_ENABLED and self.target_strategy in ["all", "options", "s1", "directional"] and not has_s1_today:
+                s1_res = evaluate_strategy_1(df_bn, today, api=self.smart_api)
+                missing_evals.append(("Strategy 1: BankNIFTY 15M Directional Breakout", s1_res))
+
+        if not df_all.empty:
+            df_all["timestamp"] = pd.to_datetime(df_all["timestamp"]).dt.tz_localize(None)
+            if config.S2_ENABLED and self.target_strategy in ["all", "options", "s2", "scalper"] and not has_s2_today:
+                s2_res = evaluate_strategy_2(df_all, today, api=self.smart_api)
+                missing_evals.append(("Strategy 2: Nifty 1M Pullback Scalper", s2_res))
+
+        reconciled_any = False
+        for s_name, s_res in missing_evals:
+            if s_res.get("trade_occurred", False) and not s_res.get("is_open"):
+                trades_to_notify = s_res["all_trades"] if ("all_trades" in s_res and len(s_res["all_trades"]) > 1) else [s_res]
+                for sub_tr in trades_to_notify:
+                    sub_tr = dict(sub_tr)
+                    sub_tr.setdefault("record_type", "reconstruction")
+                    sym_lbl = str(sub_tr.get("symbol") or sub_tr.get("strike") or "")
+                    try:
+                        sub_tr["exit_alert_accepted"] = send_trade_exit_alert(
+                            strategy=s_name,
+                            exit_reason=f"EOD Reconciliation - {sub_tr.get('exit_reason', 'audit')}",
+                            gross_pnl=float(sub_tr.get("gross_pnl", 0.0)),
+                            charges=float(sub_tr.get("charges", 0.0)),
+                            net_pnl=float(sub_tr.get("net_pnl", 0.0)),
+                            details=(
+                                f"{sym_lbl} | Entry: ₹{float(sub_tr.get('entry_p', 0)):.2f} ({sub_tr.get('entry_time', '')})"
+                                f" -> Exit: ₹{float(sub_tr.get('exit_p', 0)):.2f} ({sub_tr.get('exit_time', '')})"
+                            ),
+                            time_str=str(sub_tr.get("exit_time", "")),
+                            date_str=str(today),
+                            entry_time=str(sub_tr.get("entry_time", "")),
+                            strike=sym_lbl,
+                        )
+                    except Exception as e:
+                        print(f"[WARN] Failed to send EOD reconciliation alert for {s_name}: {e}")
+                    log_trade_to_journal(today, s_name, sub_tr)
+                    trades_today += 1
+                    daily_net = round(daily_net + float(sub_tr.get("net_pnl", 0.0)), 2)
+                    reconciled_any = True
+
+        if reconciled_any and os.path.exists("data/trade_journal.csv"):
+            try:
+                df_j = pd.read_csv("data/trade_journal.csv")
+                if not df_j.empty and "date" in df_j.columns and "net_pnl" in df_j.columns:
+                    today_j = df_j[df_j["date"].astype(str).str[:10] == str(today)[:10]]
+                    trades_today = len(today_j)
+                    daily_net = round(float(today_j["net_pnl"].sum()), 2)
+            except Exception:
                 pass
-
-        if not has_live_trades_today:
-            active_evals = []
-            if not df_bn.empty:
-                df_bn["timestamp"] = pd.to_datetime(df_bn["timestamp"]).dt.tz_localize(None)
-                if config.S1_ENABLED:
-                    s1_res = evaluate_strategy_1(df_bn, today, api=self.smart_api)
-                    active_evals.append(("Strategy 1: BankNIFTY 15M Directional Breakout", s1_res))
-
-            if not df_all.empty:
-                df_all["timestamp"] = pd.to_datetime(df_all["timestamp"]).dt.tz_localize(None)
-                if config.S2_ENABLED:
-                    s2_res = evaluate_strategy_2(df_all, today, api=self.smart_api)
-                    active_evals.append(("Strategy 2: Nifty 1M Pullback Scalper", s2_res))
-
-            for s_name, s_res in active_evals:
-                if s_res.get("trade_occurred", False) and not s_res.get("is_open"):
-                    trades_today += s_res.get("num_trades_day", 1)
-                    daily_net += s_res.get("net_pnl", 0.0)
-                    trades_to_notify = s_res["all_trades"] if ("all_trades" in s_res and len(s_res["all_trades"]) > 1) else [s_res]
-                    for sub_tr in trades_to_notify:
-                        log_trade_to_journal(today, s_name, sub_tr)
+            try:
+                refresh_markdown_journal()
+            except Exception as e:
+                print(f"[WARN] Failed to refresh markdown after EOD reconciliation: {e}")
 
         # Read cumulative Options PnL
         total_pnl = 0.0
@@ -1463,7 +1520,8 @@ class LivePaperTrader:
             entry_spot = float(curr_row["close"])
             candle_ts = pd.to_datetime(curr_row["timestamp"]).to_pydatetime()
 
-            if ist_now - candle_ts > timedelta(minutes=2):
+            # Allow 3 minutes grace so minor poll drift never drops a valid pullback bounce
+            if ist_now - candle_ts > timedelta(minutes=3):
                 return
             strike, df_opt, sym, feed_label, opt_entry_p, opt_cost = select_dynamic_affordable_strike(
                 self.smart_api, today_date, entry_spot, opt_type, "NIFTY", day_bars, entry_ts=candle_ts, max_budget=config.S2_MAX_BUDGET

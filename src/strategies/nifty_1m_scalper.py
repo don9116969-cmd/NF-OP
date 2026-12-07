@@ -280,6 +280,7 @@ def evaluate_strategy_2(df_full: pd.DataFrame, target_date: datetime.date, api =
         "trade_occurred": True,
         "strategy": "Strategy 2: Nifty 1M Pullback Scalper",
         "num_trades_day": len(daily_trades),
+        "symbol": daily_trades[0]["symbol"],
         "entry_time": daily_trades[0]["entry_time"],
         "exit_time": daily_trades[-1]["exit_time"],
         "strike": daily_trades[0]["strike"],

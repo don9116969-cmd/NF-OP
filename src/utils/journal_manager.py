@@ -189,12 +189,17 @@ def log_trade_to_journal(target_date, strategy_name: str, trade_res: Dict[str, A
     leg_str = str(trade_res.get("leg", trade_res.get("opt_type", "CE+PE")))
     strike_str = str(trade_res.get("strike", ""))
 
-    # Robust Deduplication check
+    # Robust Deduplication check (canonical across renumbered S1/S2 and legacy S2/S3/S4 names)
     if not df_j.empty and "date" in df_j.columns:
-        sub = df_j[
-            (df_j["date"].astype(str) == str(target_date)) &
-            (df_j["strategy"] == strategy_name)
-        ]
+        s_lower = str(strategy_name).lower()
+        row_strat_l = df_j["strategy"].astype(str).str.lower()
+        if "banknifty 15m" in s_lower:
+            strat_mask = row_strat_l.str.contains("banknifty 15m", na=False)
+        elif "pullback scalper" in s_lower:
+            strat_mask = row_strat_l.str.contains("pullback scalper", na=False)
+        else:
+            strat_mask = (df_j["strategy"] == strategy_name)
+        sub = df_j[(df_j["date"].astype(str) == str(target_date)) & strat_mask]
         if not sub.empty:
             # Single-trade per day strategies (BankNIFTY 15M Breakout, plus archived Nifty 15M / DAS)
             single_strats = ["BankNIFTY 15M", "Nifty 15M Directional Breakout", "Decoupled Asymmetric Strangle"]

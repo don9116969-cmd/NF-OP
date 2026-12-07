@@ -90,17 +90,28 @@ def git_sync_push(commit_msg: str, max_retries: int = 2) -> bool:
             elif "origin" in remotes:
                 remote_target = "origin"
 
-        # Push with pull --rebase retry loop
+        # Push with pull --rebase retry loop (aborting any conflicted rebase cleanly)
         for attempt in range(retries):
             try:
-                subprocess.run(
+                rebase_res = subprocess.run(
                     ["git", "pull", "--rebase", "--autostash", remote_target, "main"],
                     check=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
                     env=git_env,
                     timeout=timeout_sec
                 )
+                if rebase_res.returncode != 0:
+                    subprocess.run(
+                        ["git", "rebase", "--abort"],
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        env=git_env,
+                        timeout=10,
+                    )
+                    print("[GIT-SYNC] Rebase conflict during pull; aborted rebase cleanly.")
+                    break
                 push_cmd = ["git"]
                 if not is_ci:
                     push_cmd += ["-c", "credential.helper="]

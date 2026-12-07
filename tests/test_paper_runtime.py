@@ -332,6 +332,217 @@ class PaperRuntimeTests(unittest.TestCase):
             self.assertIn("SMA 10/30", card_txt)
             self.assertNotIn("Decoupled", card_txt)
 
+    def test_s1_breakout_survives_poll_latency_and_s2_grace_window(self):
+        from src.strategies import nifty_1m_scalper as scalper
+
+        day = dt.date(2026, 12, 7)
+        box_ts = pd.date_range("2026-12-07 09:15:00", periods=16, freq="min")
+        rows = [
+            {"timestamp": ts, "open": 64080.0, "high": 64150.0, "low": 64000.0, "close": 64050.0, "volume": 0}
+            for ts in box_ts
+        ]
+        # Warm up 20-EMA then close cleanly below lower trigger (64000 - 40 = 63960) at 09:58
+        for i in range(28):
+            ts = dt.datetime(2026, 12, 7, 9, 31) + dt.timedelta(minutes=i)
+            c_px = 64020.0 if ts.strftime("%H:%M") < "09:58" else 63905.0
+            rows.append({"timestamp": ts, "open": c_px + 5, "high": c_px + 10, "low": c_px - 5, "close": c_px, "volume": 0})
+        df_bn = pd.DataFrame(rows)
+
+        contract = {"token": "9001", "symbol": "BANKNIFTY29DEC2661600PE", "expiry_date": "2026-12-29", "exch_seg": "NFO"}
+        # At 4m lag (within 5m grace), S1 still enters and triggers alert
+        lag4 = dt.datetime(2026, 12, 7, 10, 2, 0)
+        with (
+            patch.object(live, "get_active_option_contract", return_value=contract),
+            patch.object(live, "get_banknifty_dte", return_value=22.0 / 365.25),
+            patch.object(live, "send_trade_entry_alert", return_value=True) as s1_entry,
+            patch.object(live, "git_sync_push"),
+            patch("live_paper_trader.time.sleep"),
+        ):
+            self.trader.smart_api.ltpData.return_value = {"status": True, "data": {"ltp": 300.0}}
+            self.trader.process_live_strategy_1(df_bn, day, lag4, 63905.0)
+            s1_entry.assert_called_once()
+            self.assertIsNotNone(self.trader.active_positions["s1"])
+
+        # Beyond 5m lag (e.g. 6m old), fresh trader does not chase stale breakout
+        fresh_trader = live.LivePaperTrader()
+        fresh_trader.smart_api = Mock()
+        fresh_trader.smart_api.ltpData.return_value = {"status": True, "data": {"ltp": 300.0}}
+        lag6 = dt.datetime(2026, 12, 7, 10, 4, 0)
+        with patch.object(live, "send_trade_entry_alert") as stale_entry, patch("live_paper_trader.time.sleep"):
+            fresh_trader.process_live_strategy_1(df_bn, day, lag6, 63905.0)
+            stale_entry.assert_not_called()
+            self.assertIsNone(fresh_trader.active_positions["s1"])
+
+        # S2 pullback grace allows 2m 45s poll latency (<= 3m)
+        stamps = pd.date_range("2026-12-07 09:15:00", periods=10, freq="min")
+        df_s2 = pd.DataFrame({"timestamp": stamps, "open": 25000.0, "high": 25005.0, "low": 24995.0, "close": 25001.0})
+        fills = pd.DataFrame({"close": [100.0]}, index=stamps[-1:])
+        with (
+            patch.object(scalper, "determine_morning_bias", return_value=1),
+            patch.object(scalper, "check_pullback_trigger", return_value=True),
+            patch.object(live, "get_active_option_contract", return_value={"token": "1", "symbol": "TESTCE"}),
+            patch.object(live, "select_dynamic_affordable_strike", return_value=(25000, fills, "TESTCE", "fixture", 100.0, 6500.0)),
+            patch.object(live, "send_trade_entry_alert", return_value=True) as s2_entry,
+            patch.object(live, "git_sync_push"),
+        ):
+            poll_s2 = stamps[-1].to_pydatetime() + dt.timedelta(minutes=2, seconds=45)
+            fresh_trader.process_live_strategy_2(df_s2, day, poll_s2, 25001.0)
+            s2_entry.assert_called_once()
+            self.assertIsNotNone(fresh_trader.active_positions["s2"])
+
+    def test_eod_accounting_reconciles_missed_sibling_and_notifies(self):
+        from src.utils import journal_manager as journal
+
+        day = dt.date(2026, 12, 7)
+        eod_dt = dt.datetime(2026, 12, 7, 15, 6, 0)
+        # Seed S2 trade already logged earlier in the day, leaving S1 missing
+        journal.log_trade_to_journal(
+            day,
+            "Strategy 2: Nifty 1M Pullback Scalper",
+            {
+                "opt_type": "CE",
+                "strike": "NIFTY08DEC2625800CE",
+                "entry_time": "09:21:36",
+                "exit_time": "09:23:56",
+                "entry_p": 117.33,
+                "exit_p": 103.32,
+                "cost": 7626.45,
+                "gross_pnl": -910.65,
+                "charges": 63.53,
+                "net_pnl": -974.18,
+                "exit_reason": "SL Hit (-11.5%)",
+                "record_type": "forward_paper",
+            },
+        )
+        # Attempt duplicate BankNIFTY log under both new and legacy strategy labels later
+        pd.DataFrame({"timestamp": ["2026-12-07 09:15:00", "2026-12-07 15:15:00"], "close": [25800, 25750]}).to_csv(live.CANDLE_FILE, index=False)
+        pd.DataFrame({"timestamp": ["2026-12-07 09:15:00", "2026-12-07 15:15:00"], "close": [64100, 63900]}).to_csv(live.BANKNIFTY_CANDLE_FILE, index=False)
+
+        missed_bn = {
+            "trade_occurred": True,
+            "is_open": False,
+            "symbol": "BANKNIFTY29DEC2661600PE",
+            "strike": "BANKNIFTY29DEC2661600PE",
+            "opt_type": "PE",
+            "entry_time": "09:58:00",
+            "exit_time": "15:15:00",
+            "entry_p": 304.16,
+            "exit_p": 242.03,
+            "cost": 9124.80,
+            "gross_pnl": -1863.90,
+            "charges": 65.25,
+            "net_pnl": -1929.15,
+            "exit_reason": "EOD (15:15)",
+            "data_feed": "Real Option Tick",
+        }
+
+        with (
+            patch("live_paper_trader.time.sleep"),
+            patch.object(live, "get_ist_now", return_value=eod_dt),
+            patch.object(live, "sync_and_update_candles"),
+            patch.object(live, "sync_futures_candles", return_value=(pd.DataFrame(), None)),
+            patch.object(live, "evaluate_strategy_1", return_value=missed_bn),
+            patch.object(live, "is_alert_already_sent", return_value=False),
+            patch.object(live, "mark_day_as_audited"),
+            patch("src.utils.git_sync.git_sync_pull"),
+            patch.object(live, "send_trade_exit_alert", return_value=True) as exit_alert_mock,
+            patch.object(live, "send_daily_summary_alert") as summary_mock,
+        ):
+            self.trader.run_eod_accounting()
+            exit_alert_mock.assert_called_once()
+            self.assertIn("EOD Reconciliation", exit_alert_mock.call_args.kwargs["exit_reason"])
+            self.assertEqual(summary_mock.call_args.kwargs["trades_count"], 2)
+            self.assertAlmostEqual(summary_mock.call_args.kwargs["daily_pnl"], -2903.33, places=2)
+
+        # Canonical dedup rejects re-inserting same-day BankNIFTY under legacy Strategy 2 label
+        journal.log_trade_to_journal(day, "Strategy 2: BankNIFTY 15M Directional Breakout", missed_bn)
+        df_saved = pd.read_csv(journal.TRADE_JOURNAL_CSV)
+        self.assertEqual(len(df_saved), 2)
+
+    def test_git_sync_aborts_conflicted_rebase_and_daily_checker_no_telegram(self):
+        from src.utils import git_sync
+        import daily_result_checker as drc
+
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            m = Mock()
+            if "rev-parse" in cmd:
+                m.returncode = 0
+            elif "diff" in cmd:
+                m.returncode = 1
+            elif "pull" in cmd and "--rebase" in cmd:
+                m.returncode = 1  # simulate rebase conflict
+            elif "commit" in cmd:
+                m.returncode = 0
+            elif "remote" in cmd:
+                m.returncode = 0
+                m.stdout = "cloud\n"
+            else:
+                m.returncode = 0
+            return m
+
+        with (
+            patch.dict(os.environ, {"GITHUB_ACTIONS": "", "GITHUB_TOKEN": ""}, clear=False),
+            patch.object(git_sync, "LIVE_STATE_FILES", [d for d in [os.path.join(self.work.name, "dummy.txt")] if not Path(d).write_text("x") or True]),
+            patch("src.utils.git_sync.subprocess.run", side_effect=fake_run),
+        ):
+            # Ensure target file exists in work dir
+            Path(os.path.join(self.work.name, "dummy.txt")).write_text("updated")
+            res = git_sync.git_sync_push("test audit")
+            self.assertFalse(res)
+            self.assertTrue(any(c[:3] == ["git", "rebase", "--abort"] for c in calls))
+            self.assertTrue(any(c[:3] == ["git", "reset", "--mixed"] for c in calls))
+
+        # Verify daily_result_checker --no-telegram suppresses reconstructed trade exit alerts
+        df_bn = pd.DataFrame({"timestamp": ["2026-12-07 09:15:00", "2026-12-07 15:15:00"], "close": [64100.0, 63900.0]})
+        df_n = pd.DataFrame({"timestamp": ["2026-12-07 09:15:00", "2026-12-07 15:15:00"], "close": [25800.0, 25750.0]})
+        bn_path = os.path.join(self.work.name, "data", "banknifty_1min_real.csv")
+        n_path = os.path.join(self.work.name, "data", "nifty_1min_real.csv")
+        df_bn.to_csv(bn_path, index=False)
+        df_n.to_csv(n_path, index=False)
+        reconciled_s1 = {
+            "trade_occurred": True,
+            "is_open": False,
+            "symbol": "BANKNIFTY29DEC2661600PE",
+            "strike": "BANKNIFTY29DEC2661600PE",
+            "opt_type": "PE",
+            "entry_time": "09:58:00",
+            "exit_time": "15:15:00",
+            "entry_p": 304.16,
+            "exit_p": 242.03,
+            "cost": 9124.80,
+            "gross_pnl": -1863.90,
+            "charges": 65.25,
+            "net_pnl": -1929.15,
+            "exit_reason": "EOD (15:15)",
+            "data_feed": "Real Option Tick",
+        }
+        with (
+            patch.object(drc, "CANDLE_FILE", n_path),
+            patch.object(drc, "BANKNIFTY_CANDLE_FILE", bn_path),
+            patch.object(drc, "TRADE_JOURNAL_CSV", os.path.join(self.work.name, "data", "trade_journal.csv")),
+            patch.object(drc, "TRADE_JOURNAL_MD", os.path.join(self.work.name, "data", "trade_journal.md")),
+            patch.object(drc, "get_smart_api", return_value=None),
+            patch.object(drc, "sync_futures_candles", return_value=(pd.DataFrame(), None)),
+            patch.object(drc, "evaluate_strategy_1", return_value=reconciled_s1),
+            patch.object(drc, "evaluate_strategy_2", return_value={"status": "NO_SETUP", "trade_occurred": False}),
+            patch("src.utils.git_sync.git_sync_pull", return_value=True),
+            patch("src.utils.git_sync.git_sync_push", return_value=False),
+            patch("src.notifications.notifier.send_trade_exit_alert") as drc_exit_alert,
+            patch("sys.argv", ["daily_result_checker.py", "--date", "2026-12-07", "--no-telegram"]),
+        ):
+            import io
+            from contextlib import redirect_stdout
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                drc.run()
+            drc_exit_alert.assert_not_called()
+            dash_out = buf.getvalue()
+            self.assertNotIn("Archived: Nifty 15M Breakout", dash_out)
+            self.assertIn("INR 36,070.85", dash_out)
+
 
 if __name__ == "__main__":
     unittest.main()
