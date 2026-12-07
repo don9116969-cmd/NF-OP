@@ -1,13 +1,14 @@
 # 📈 Live Options + Futures Trading Journal & Paper Execution Log
 
-*Last Updated: 2026-12-04 22:26:48 IST*
+*Last Updated: 2026-12-07 09:21:37 IST*
 
 ---
 
 ## 🟢 Live Active Open Positions (In-Flight)
 
-> ℹ️ **No active open positions currently in-flight.**  
-> *Bot is actively scanning 1-minute Options & 15-minute NIFTY Futures candles.*
+| Strategy | Side | Strike / Contract | Entry Time | Entry Price | Target / Exit Rule | Stop Loss | Capital / Margin | Status |
+|:---|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Strategy 3: Nifty 1M Pullback Scalper** | `CE` | 25800 | 09:21:36 | ₹117.33 | ₹129.06 | ₹103.84 | ₹7,626.45 | `🟢 ACTIVE / IN-PROGRESS` |
 
 ---
 
