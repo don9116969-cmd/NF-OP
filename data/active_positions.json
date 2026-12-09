@@ -27,7 +27,7 @@
     "sma_fast": 26148.12,
     "sma_slow": 26149.12,
     "high_p": 26175.0,
-    "low_p": 26042.3,
+    "low_p": 26000.0,
     "lots": 1,
     "lot_size": 65,
     "overnight": true,
