@@ -1,38 +1,4 @@
 {
-  "s1": {
-    "signal_time": "2026-12-09T09:42:00",
-    "entry_time": "2026-12-09T09:44:42.720864",
-    "spot_entry": 64549.1,
-    "contract": {
-      "token": "60033",
-      "symbol": "BANKNIFTY29DEC2666800CE",
-      "expiry": "29DEC2026",
-      "expiry_date": "2026-12-29",
-      "exch_seg": "NFO",
-      "lotsize": "30"
-    },
-    "opt_type": "CE",
-    "strike": 66800,
-    "symbol": "BANKNIFTY29DEC2666800CE",
-    "entry_p": 298.74,
-    "cost": 8962.2,
-    "target_p": 537.73,
-    "sl_p": 224.06,
-    "trailed": false,
-    "data_feed": "Angel One Real Traded LTP (BANKNIFTY29DEC2666800CE)",
-    "entry_alert_accepted": true,
-    "entry_depth": {
-      "observed_at": "2026-12-09T09:44:44.025961",
-      "side": "ask",
-      "quotes": {
-        "60033": 299.9
-      }
-    },
-    "strategy_name": "Strategy 1: BankNIFTY 15M Directional Breakout",
-    "high_p": 298.74,
-    "low_p": 271.95,
-    "last_option_bar": "2026-12-09T09:57:00"
-  },
   "f1": {
     "signal_time": "2026-12-09T09:30:00",
     "signal_15m_bar": "2026-12-09T09:15:00",
@@ -61,7 +27,7 @@
     "sma_fast": 26148.12,
     "sma_slow": 26149.12,
     "high_p": 26175.0,
-    "low_p": 26094.0,
+    "low_p": 26042.3,
     "lots": 1,
     "lot_size": 65,
     "overnight": true,
