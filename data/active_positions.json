@@ -28,7 +28,43 @@
         "60033": 299.9
       }
     },
-    "strategy_name": "Strategy 1: BankNIFTY 15M Directional Breakout"
+    "strategy_name": "Strategy 1: BankNIFTY 15M Directional Breakout",
+    "high_p": 298.74,
+    "low_p": 288.0,
+    "last_option_bar": "2026-12-09T09:50:00"
+  },
+  "s2": {
+    "signal_time": "2026-12-09T09:50:00",
+    "entry_time": "2026-12-09T09:51:37.279885",
+    "spot_entry": 26030.0,
+    "strike": 26200,
+    "opt_type": "CE",
+    "symbol": "NIFTY15DEC2626200CE",
+    "entry_p": 140.05,
+    "cost": 9103.25,
+    "target_p": 154.06,
+    "sl_p": 123.94,
+    "contract": {
+      "token": "52828",
+      "symbol": "NIFTY15DEC2626200CE",
+      "expiry": "15DEC2026",
+      "expiry_date": "2026-12-15",
+      "exch_seg": "NFO",
+      "lotsize": "65"
+    },
+    "high_p": 140.05,
+    "low_p": 140.05,
+    "data_feed": "Real Option Tick",
+    "paper_only": true,
+    "entry_alert_accepted": true,
+    "entry_depth": {
+      "observed_at": "2026-12-09T09:51:38.647767",
+      "side": "ask",
+      "quotes": {
+        "52828": 140.95
+      }
+    },
+    "strategy_name": "Strategy 2: Nifty 1M Pullback Scalper"
   },
   "f1": {
     "signal_time": "2026-12-09T09:30:00",
@@ -57,7 +93,7 @@
     "rsi_entry": 48.4,
     "sma_fast": 26148.12,
     "sma_slow": 26149.12,
-    "high_p": 26170.1,
+    "high_p": 26175.0,
     "low_p": 26094.0,
     "lots": 1,
     "lot_size": 65,
