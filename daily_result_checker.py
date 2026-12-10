@@ -5,7 +5,7 @@ Options Core (INR 38,000 Pool):
 2. Strategy 2: Nifty 1M Pullback Option Scalper (Paper Only, Target +10%, SL -11.5%, 1-Loss Kill Switch)
 
 Futures Core (Dedicated INR 3,50,000 Pool · Overnight ON):
-F1. Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI 50/50, Opposite-Cross Reversal)
+F1. Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI >50/<40, +1.5R BE Lock, Opposite-Cross Reversal)
 """
 
 import os

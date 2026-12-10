@@ -165,7 +165,7 @@ def format_live_status_card(api=None) -> tuple[str, dict]:
             f"Active Strategies Monitored:\n"
             f"• Strategy 1: BankNIFTY 15M Directional Breakout (OTM, SL -{int(config.S1_SL_PCT*100)}%, TP +{int(config.S1_TARGET_PCT*100)}%)\n"
             f"• Strategy 2: Nifty 1M Pullback Scalper (Paper Only, SL -{config.S2_SL_PCT*100:.1f}%, TP +{int(config.S2_TARGET_PCT*100)}%)\n"
-            f"• Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, Overnight ON)\n\n"
+            f"• Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI >50/<40, +1.5R BE Lock, Overnight ON)\n\n"
             f"🔔 *Instant alert will fire the exact second a trade enters!*"
         )
         return msg, inline_kb
@@ -221,13 +221,16 @@ def format_live_status_card(api=None) -> tuple[str, dict]:
             p_emoji = "🟢" if unrealized_pnl >= 0 else "🔴"
             pnl_str = f"+₹{unrealized_pnl:,.2f}" if unrealized_pnl >= 0 else f"-₹{abs(unrealized_pnl):,.2f}"
 
+            be_tag = f" 🔒 *(BE Locked +{config.F1_BE_OFFSET_PTS:g} pts)*" if pos.get("be_armed") else ""
+            sl_label = "BE Stop Loss" if pos.get("be_armed") else "ATR Stop Loss"
+
             msg += (
                 f"⚡ *Strategy:* `{s_name}`\n"
                 f"🎯 *Contract:* `{sym_str}` (`{direction}` · {qty} Qty)\n"
                 f"⏰ *Entry Time:* `{entry_t_str}` ({elapsed_str} in-flight 🌙)\n"
                 f"💵 *Price:* Entry ₹{entry_p:,.2f} → Live ₹{cur_p:,.2f} ({pts:+.2f} pts)\n"
                 f"{p_emoji} *LIVE UNREALIZED MTM:* *{pnl_str}*\n"
-                f"🛑 *ATR Stop Loss:* ₹{sl_p:,.2f} | 🔄 *Exit:* `Opposite 15m SMA 10/30 Cross`\n"
+                f"🛑 *{sl_label}:* ₹{sl_p:,.2f}{be_tag} | 🔄 *Exit:* `Opposite 15m SMA 10/30 Cross`\n"
                 f"💰 *Margin:* ~₹{cost:,.0f} (Futures Pool: ₹{config.FUTURES_INITIAL_CAPITAL:,.0f})\n"
                 f"📡 *Feed:* `{pos.get('data_feed', 'Angel One Real Futures')}`\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━\n"

@@ -38,8 +38,8 @@ The system operates across **two isolated capital pools**:
 
 ### F1. Futures F1: Nifty 15M SMA 10/30 Trend *(Dedicated ₹3,50,000 Pool · Overnight ON)*
 * **Contract**: Active front-month `NFO FUTIDX NIFTY` (auto-resolved from Angel One Scrip Master + auto-rollover on expiry day).
-* **Signal**: Completed 15-Minute bar `SMA(10)` crosses `SMA(30)` with Wilder `RSI(14) > 50` (LONG) / `< 50` (SHORT).
-* **Exit Rules**: **2.0× Wilder ATR(14)** Stop Loss (monitored on `1m` bars with `09:15` gap-open protection) or **Opposite Crossover Reversal**. Never force-closes at `15:05`/`15:15` EOD.
+* **Signal**: Completed 15-Minute bar `SMA(10)` crosses `SMA(30)` with Wilder `RSI(14) > 50` (LONG entry & reversal) / `< 40` (SHORT entry & reversal).
+* **Exit Rules**: **2.0× Wilder ATR(14)** Stop Loss (monitored on `1m` bars with `09:15` gap-open protection), **+1.5R Breakeven Stop Lock** (ratchets SL to `Entry ± 15 pts` from the next 1m bar once +1.5R favorable excursion is reached), or **Opposite Crossover Reversal**. Never force-closes at `15:05`/`15:15` EOD.
 
 ---
 

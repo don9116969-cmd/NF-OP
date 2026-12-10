@@ -6,7 +6,7 @@ Options Core (INR 38,000 Pool, INR 9,500 Cap/Trade):
 2. Strategy 2: Nifty 1M Pullback Option Scalper (Paper Only - Target +10%, SL -11.5%, 1-Loss Kill Switch)
 
 Futures Core (Dedicated INR 3,50,000 Pool · Overnight Persistent):
-F1. Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI 50/50, Opposite-Cross Reversal)
+F1. Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI >50/<40, +1.5R BE Lock, Opposite-Cross Reversal)
 
 Connects to Angel One SmartAPI to track Nifty Spot, BankNifty Spot, Options, and NIFTY Futures in real time.
 Pushes instant alerts to Telegram and syncs data/trade_journal.csv, data/futures_journal.csv, and data/trade_journal.md.
@@ -861,6 +861,8 @@ class LivePaperTrader:
                     direction = str(closed["direction"]).upper()
                     new_entry = round((new_raw + slip) if direction == "LONG" else (new_raw - slip), 2)
                     new_sl = round(float(cur_pos.get("sl_p", 0.0)) + basis_diff, 2)
+                    cur_be_trig = float(cur_pos.get("be_trigger_p", 0.0) or 0.0)
+                    new_be_trig = round(cur_be_trig + basis_diff, 2) if cur_be_trig > 0 else 0.0
                     new_lot_size = int(next_c.get("lotsize") or lot_sz)
                     new_pos = {
                         "signal_time": ist_now.isoformat(),
@@ -877,6 +879,9 @@ class LivePaperTrader:
                         "cost": round(config.FUTURES_MARGIN_PER_LOT * n_lots, 2),
                         "target_p": 0.0,
                         "sl_p": new_sl,
+                        "init_risk": cur_pos.get("init_risk", 0.0),
+                        "be_armed": bool(cur_pos.get("be_armed", False)),
+                        "be_trigger_p": new_be_trig,
                         "atr_entry": cur_pos.get("atr_entry", 0.0),
                         "rsi_entry": cur_pos.get("rsi_entry", 50.0),
                         "high_p": new_entry,
@@ -987,7 +992,12 @@ class LivePaperTrader:
             record_entry(new_pos)
         elif new_pos is not None and not opened_events:
             self.active_positions["f1"] = new_pos
-            if cur_pos is None or (cur_pos.get("high_p") != new_pos.get("high_p") or cur_pos.get("low_p") != new_pos.get("low_p")):
+            if cur_pos is None or (
+                cur_pos.get("high_p") != new_pos.get("high_p")
+                or cur_pos.get("low_p") != new_pos.get("low_p")
+                or cur_pos.get("be_armed") != new_pos.get("be_armed")
+                or cur_pos.get("sl_p") != new_pos.get("sl_p")
+            ):
                 self.save_active_positions()
 
         state_changed = False
@@ -1038,7 +1048,7 @@ class LivePaperTrader:
             f"• Strategy 1: BankNIFTY 15M Breakout (Dynamic Strike, SL -{int(config.S1_SL_PCT*100)}%, TP +{int(config.S1_TARGET_PCT*100)}%, Cutoff {config.S1_ENTRY_CUTOFF})\n"
             f"• Strategy 2: Nifty 1M Pullback Scalper *(Paper Trade Only, SL -{config.S2_SL_PCT*100:.1f}%, TP +{int(config.S2_TARGET_PCT*100)}%, 1-Loss Stop)*\n\n"
             f"⚡ *Futures Trend F1 (Dedicated ₹{config.FUTURES_INITIAL_CAPITAL:,.0f} Pool · Overnight ON):*\n"
-            f"• 15m NIFTY FUT `SMA 10/30` | `2.0x ATR SL` | `RSI 50/50` | Opposite-Cross Reversal\n"
+            f"• 15m NIFTY FUT `SMA 10/30` | `2.0x ATR SL` | `RSI >50/<40` | `+1.5R BE Lock (+15 pts)`\n"
             f"{f1_wake_line}\n"
             f"🔔 Instant alerts fire on every entry & exit!\n"
             f"💡 Commands: /status, /today, /pnl, /summary, /journal",

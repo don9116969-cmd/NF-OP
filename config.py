@@ -6,7 +6,7 @@ Options Core (INR 38,000 pool, 2 active slots <= INR 9,500/trade):
 2. Strategy 2: Nifty 1M Pullback Option Scalper (Paper Only - Target +10%, SL -11.5%, 1-Loss Kill Switch)
 
 Futures Core (Dedicated INR 3,50,000 pool, Overnight ON):
-F1. Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI 50/50, Opposite-Cross Reversal)
+F1. Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI >50/<40, +1.5R BE Lock, Opposite-Cross Reversal)
 """
 from dataclasses import dataclass, field
 from typing import List
@@ -95,9 +95,11 @@ class TradingConfig:
     F1_SLOW_SMA: int = 30
     F1_ATR_LEN: int = 14
     F1_ATR_SL_MULT: float = 2.0                # SL = signal close +/- 2.0 * ATR(14)
+    F1_BE_TRIGGER_R: float = 1.5               # Arm Breakeven Stop Lock once favorable move reaches +1.5R
+    F1_BE_OFFSET_PTS: float = 15.0             # Lock SL to Entry +/- 15.0 pts once BE is armed
     F1_RSI_LEN: int = 14
-    F1_RSI_BULL: float = 50.0                  # Long filter: RSI > 50
-    F1_RSI_BEAR: float = 50.0                  # Short filter: RSI < 50
+    F1_RSI_BULL: float = 50.0                  # Long entry & reversal filter: RSI > 50
+    F1_RSI_BEAR: float = 60.0                  # Short entry & reversal filter: RSI < 40 (100 - 60)
     F1_OVERNIGHT: bool = True                  # Hold multi-day overnight swings
     F1_EXIT_MODE: str = "reversal"             # Exit on SL hit or opposite SMA 10/30 crossover
     F1_ROLLOVER_TIME: str = "15:00"            # Expiry-day rollover window (while CI loop active)

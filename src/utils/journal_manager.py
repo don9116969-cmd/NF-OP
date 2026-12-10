@@ -482,7 +482,7 @@ def refresh_markdown_journal():
                 )
             f.write("\n")
         else:
-            f.write("*No closed Futures trades logged yet (watching 15m SMA 10/30 crossover with RSI 50 filter).*\n\n")
+            f.write("*No closed Futures trades logged yet (watching 15m SMA 10/30 crossover with RSI >50/<40 & +1.5R BE Lock).*\n\n")
 
         f.write("---\n\n")
 
