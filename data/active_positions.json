@@ -1,37 +1,4 @@
 {
-  "s2": {
-    "signal_time": "2026-12-10T09:25:00",
-    "entry_time": "2026-12-10T09:26:43.165082",
-    "spot_entry": 25955.7,
-    "strike": 26050,
-    "opt_type": "CE",
-    "symbol": "NIFTY15DEC2626050CE",
-    "entry_p": 138.44,
-    "cost": 8998.6,
-    "target_p": 152.28,
-    "sl_p": 122.52,
-    "contract": {
-      "token": "52820",
-      "symbol": "NIFTY15DEC2626050CE",
-      "expiry": "15DEC2026",
-      "expiry_date": "2026-12-15",
-      "exch_seg": "NFO",
-      "lotsize": "65"
-    },
-    "high_p": 138.44,
-    "low_p": 138.44,
-    "data_feed": "Real Option Tick",
-    "paper_only": true,
-    "entry_alert_accepted": true,
-    "entry_depth": {
-      "observed_at": "2026-12-10T09:26:44.373186",
-      "side": "ask",
-      "quotes": {
-        "52820": 146.05
-      }
-    },
-    "strategy_name": "Strategy 2: Nifty 1M Pullback Scalper"
-  },
   "f1": {
     "signal_time": "2026-12-09T09:30:00",
     "signal_15m_bar": "2026-12-09T09:15:00",
