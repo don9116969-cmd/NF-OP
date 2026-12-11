@@ -28,50 +28,9 @@
         "60017": 304.2
       }
     },
-    "strategy_name": "Strategy 1: BankNIFTY 15M Directional Breakout"
-  },
-  "f1": {
-    "signal_time": "2026-12-09T09:30:00",
-    "signal_15m_bar": "2026-12-09T09:15:00",
-    "entry_time": "2026-12-09T09:30:20.343219",
-    "entry_date": "2026-12-09",
-    "spot_entry": 26117.9,
-    "contract": {
-      "token": "58875",
-      "symbol": "NIFTY29DEC26FUT",
-      "expiry": "29DEC2026",
-      "expiry_date": "2026-12-29",
-      "exch_seg": "NFO",
-      "lotsize": "65"
-    },
-    "opt_type": "SHORT",
-    "direction": "SHORT",
-    "instrument_type": "FUTURES",
-    "strike": "NIFTY29DEC26FUT",
-    "symbol": "NIFTY29DEC26FUT",
-    "entry_p": 26117.0,
-    "cost": 165000.0,
-    "target_p": 0.0,
-    "sl_p": 26102.0,
-    "atr_entry": 50.15,
-    "rsi_entry": 48.4,
-    "sma_fast": 26148.12,
-    "sma_slow": 26149.12,
-    "high_p": 26175.0,
-    "low_p": 25678.0,
-    "lots": 1,
-    "lot_size": 65,
-    "overnight": true,
-    "data_feed": "Angel One Real Futures (NIFTY29DEC26FUT)",
-    "entry_alert_accepted": true,
-    "entry_depth": {
-      "observed_at": "2026-12-09T09:30:23.129669",
-      "side": "bid",
-      "quotes": {
-        "58875": 26118.0
-      }
-    },
-    "strategy_name": "Futures F1: Nifty 15M SMA 10/30 Trend",
-    "be_armed": true
+    "strategy_name": "Strategy 1: BankNIFTY 15M Directional Breakout",
+    "high_p": 367.05,
+    "low_p": 294.35,
+    "last_option_bar": "2026-12-11T13:44:00"
   }
 }
