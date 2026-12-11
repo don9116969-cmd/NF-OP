@@ -32,5 +32,51 @@
     "high_p": 367.05,
     "low_p": 294.35,
     "last_option_bar": "2026-12-11T13:44:00"
+  },
+  "f1": {
+    "signal_time": "2026-12-11T13:45:00",
+    "signal_15m_bar": "2026-12-11T13:30:00",
+    "entry_time": "2026-12-11T13:45:15.192149",
+    "entry_date": "2026-12-11",
+    "spot_entry": 25982.0,
+    "contract": {
+      "token": "58875",
+      "symbol": "NIFTY29DEC26FUT",
+      "expiry": "29DEC2026",
+      "expiry_date": "2026-12-29",
+      "exch_seg": "NFO",
+      "lotsize": "65"
+    },
+    "opt_type": "LONG",
+    "direction": "LONG",
+    "instrument_type": "FUTURES",
+    "strike": "NIFTY29DEC26FUT",
+    "symbol": "NIFTY29DEC26FUT",
+    "entry_p": 25986.0,
+    "cost": 165000.0,
+    "target_p": 0.0,
+    "sl_p": 25881.17,
+    "init_risk": 100.8311,
+    "be_armed": false,
+    "be_trigger_p": 26137.25,
+    "atr_entry": 50.42,
+    "rsi_entry": 64.73,
+    "sma_fast": 25882.72,
+    "sma_slow": 25857.83,
+    "high_p": 25986.0,
+    "low_p": 25985.0,
+    "lots": 1,
+    "lot_size": 65,
+    "overnight": true,
+    "data_feed": "Angel One Real Futures (NIFTY29DEC26FUT)",
+    "entry_alert_accepted": true,
+    "entry_depth": {
+      "observed_at": "2026-12-11T13:45:23.566718",
+      "side": "ask",
+      "quotes": {
+        "58875": 25989.8
+      }
+    },
+    "strategy_name": "Futures F1: Nifty 15M SMA 10/30 Trend"
   }
 }
