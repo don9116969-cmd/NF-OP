@@ -1,4 +1,37 @@
 {
+  "s2": {
+    "signal_time": "2026-12-11T09:31:00",
+    "entry_time": "2026-12-11T09:32:57.808437",
+    "spot_entry": 25697.75,
+    "strike": 25800,
+    "opt_type": "CE",
+    "symbol": "NIFTY15DEC2625800CE",
+    "entry_p": 129.39,
+    "cost": 8410.35,
+    "target_p": 142.33,
+    "sl_p": 114.51,
+    "contract": {
+      "token": "52802",
+      "symbol": "NIFTY15DEC2625800CE",
+      "expiry": "15DEC2026",
+      "expiry_date": "2026-12-15",
+      "exch_seg": "NFO",
+      "lotsize": "65"
+    },
+    "high_p": 129.39,
+    "low_p": 129.39,
+    "data_feed": "Real Option Tick",
+    "paper_only": true,
+    "entry_alert_accepted": true,
+    "entry_depth": {
+      "observed_at": "2026-12-11T09:32:58.971728",
+      "side": "ask",
+      "quotes": {
+        "52802": 135.05
+      }
+    },
+    "strategy_name": "Strategy 2: Nifty 1M Pullback Scalper"
+  },
   "f1": {
     "signal_time": "2026-12-09T09:30:00",
     "signal_15m_bar": "2026-12-09T09:15:00",
@@ -21,13 +54,13 @@
     "entry_p": 26117.0,
     "cost": 165000.0,
     "target_p": 0.0,
-    "sl_p": 26218.19,
+    "sl_p": 26102.0,
     "atr_entry": 50.15,
     "rsi_entry": 48.4,
     "sma_fast": 26148.12,
     "sma_slow": 26149.12,
     "high_p": 26175.0,
-    "low_p": 25950.0,
+    "low_p": 25678.0,
     "lots": 1,
     "lot_size": 65,
     "overnight": true,
@@ -40,6 +73,7 @@
         "58875": 26118.0
       }
     },
-    "strategy_name": "Futures F1: Nifty 15M SMA 10/30 Trend"
+    "strategy_name": "Futures F1: Nifty 15M SMA 10/30 Trend",
+    "be_armed": true
   }
 }
