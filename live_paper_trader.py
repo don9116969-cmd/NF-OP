@@ -32,7 +32,9 @@ except ImportError:
 from src.features.greeks import black_scholes_price, compute_calendar_dte
 from config import config, option_charges, futures_charges
 from src.strategies.nifty_1m_scalper import evaluate_strategy_2
-from src.strategies.nifty_futures_trend import step_futures_bars, _build_closed_trade_record
+from src.strategies.nifty_futures_trend import _build_closed_trade_record
+from src.strategies.f1_hybrid import step_hybrid_f1
+from src.utils.journal_manager import futures_paper_equity
 from src.notifications.notifier import (
     send_telegram_alert,
     send_trade_entry_alert,
@@ -773,7 +775,7 @@ class LivePaperTrader:
                 print(f"[WARN] Failed to send S1 entry alert: {e}")
             self.on_trade_entry("s1", "Strategy 1: BankNIFTY 15M Directional Breakout", pos_data)
 
-    def process_live_futures_f1(self, df_fut_1m: pd.DataFrame, today_date, ist_now, contract: dict = None):
+    def process_live_futures_f1(self, df_fut_1m: pd.DataFrame, today_date, ist_now, contract: dict = None, df_spot_1m=None):
         """
         Real-time & overnight execution engine for Futures F1: Nifty 15M SMA 10/30 Trend.
         - Dedicated INR 3,50,000 capital pool (never blocks Options S1-S2).
@@ -788,7 +790,116 @@ class LivePaperTrader:
         f_state = load_futures_state()
         cur_pos = self.active_positions.get("f1")
 
-        # 1. Monthly Expiry Day Rollover Guard
+        if cur_pos and contract and cur_pos.get("symbol") and contract.get("symbol") != cur_pos["symbol"]:
+            self._roll_f1(cur_pos, contract, today_date, ist_now)
+            print("[WARN] F1 waiting for candles from the held contract")
+            return
+
+        # Pre-upgrade trades still require futures LTP stops.
+        live_ltp = None
+        if cur_pos and not cur_pos.get("hybrid_165") and self.smart_api and contract and contract.get("token"):
+            try:
+                ltp_res = self.smart_api.ltpData(contract.get("exch_seg", "NFO"), contract["symbol"], str(contract["token"]))
+                if ltp_res and ltp_res.get("status") and ltp_res.get("data") and float(ltp_res["data"].get("ltp", 0)) > 0:
+                    live_ltp = round(float(ltp_res["data"]["ltp"]), 2)
+            except Exception:
+                pass
+
+        last_1m_ts = datetime.fromisoformat(f_state["last_1m_bar"]) if f_state.get("last_1m_bar") else None
+        last_15m_ts = datetime.fromisoformat(f_state["last_15m_bar"]) if f_state.get("last_15m_bar") else None
+
+        new_pos, opened_events, closed_events, new_1m_ts, new_15m_ts = step_hybrid_f1(
+            df_spot_1m=df_spot_1m, equity=futures_paper_equity(),
+            df_fut_1m=df_fut_1m,
+            active_pos=cur_pos,
+            last_1m_ts=last_1m_ts,
+            last_15m_ts=last_15m_ts,
+            now_dt=ist_now,
+            contract=contract,
+            live_ltp=live_ltp,
+        )
+
+        def record_entry(entry):
+            e_dt = entry["entry_time"]
+            try:
+                entry["entry_alert_accepted"] = send_futures_entry_alert(
+                    strategy=config.F1_STRATEGY_NAME,
+                    symbol=str(entry.get("symbol", "NIFTYFUT")),
+                    direction=str(entry.get("direction", "LONG")),
+                    entry_p=float(entry.get("entry_p", 0.0)),
+                    sl_p=float(entry.get("sl_p", 0.0)),
+                    rsi_val=float(entry.get("rsi_entry", 50.0)),
+                    atr_val=float(entry.get("atr_entry", 0.0)),
+                    lots=int(entry.get("lots", config.FUTURES_LOTS)),
+                    qty=int(entry.get("lot_size", config.LOT_SIZE)),
+                    margin_cost=float(entry.get("cost", config.FUTURES_MARGIN_PER_LOT)),
+                    pool_capital=entry.get("pool_equity", config.FUTURES_INITIAL_CAPITAL),
+                    time_str=e_dt.strftime("%H:%M:%S") if hasattr(e_dt, "strftime") else str(e_dt),
+                    date_str=e_dt.strftime("%Y-%m-%d") if hasattr(e_dt, "strftime") else str(today_date),
+                )
+            except Exception as e:
+                print(f"[WARN] Failed to send F1 entry alert: {e}")
+            self.on_futures_entry(entry)
+        pending_entries = iter(opened_events)
+        entry = next(pending_entries, None)
+        for tr_close in closed_events:
+            if entry and entry["signal_time"] == tr_close.get("signal_time"):
+                record_entry(entry)
+                entry = next(pending_entries, None)
+            try:
+                tr_close["exit_alert_accepted"] = send_futures_exit_alert(
+                    strategy=config.F1_STRATEGY_NAME,
+                    symbol=str(tr_close.get("symbol", "")),
+                    direction=str(tr_close.get("direction", "LONG")),
+                    entry_p=float(tr_close.get("entry_p", 0.0)),
+                    exit_p=float(tr_close.get("exit_p", 0.0)),
+                    exit_reason=str(tr_close.get("exit_reason", "")),
+                    gross_pnl=float(tr_close.get("gross_pnl", 0.0)),
+                    charges=float(tr_close.get("charges", 0.0)),
+                    net_pnl=float(tr_close.get("net_pnl", 0.0)),
+                    entry_date=str(tr_close.get("entry_date", "")),
+                    entry_time=str(tr_close.get("entry_time", "")),
+                    exit_date=str(tr_close.get("exit_date", "")),
+                    time_str=str(tr_close.get("exit_time", "")),
+                )
+            except Exception as e:
+                print(f"[WARN] Failed to send F1 exit alert: {e}")
+            self.on_futures_exit(tr_close)
+
+        if entry is not None and new_pos is not None:
+            record_entry(new_pos)
+        elif new_pos is not None and not opened_events:
+            self.active_positions["f1"] = new_pos
+            if cur_pos is None or (
+                cur_pos.get("stop_stage") != new_pos.get("stop_stage")
+                or cur_pos.get("peak_pts") != new_pos.get("peak_pts")
+                or cur_pos.get("high_p") != new_pos.get("high_p")
+                or cur_pos.get("low_p") != new_pos.get("low_p")
+                or cur_pos.get("be_armed") != new_pos.get("be_armed")
+                or cur_pos.get("sl_p") != new_pos.get("sl_p")
+            ):
+                self.save_active_positions()
+
+        state_changed = False
+        if new_1m_ts is not None and new_1m_ts.isoformat() != f_state.get("last_1m_bar"):
+            f_state["last_1m_bar"] = new_1m_ts.isoformat()
+            state_changed = True
+        if new_15m_ts is not None and new_15m_ts.isoformat() != f_state.get("last_15m_bar"):
+            f_state["last_15m_bar"] = new_15m_ts.isoformat()
+            state_changed = True
+        if contract and contract.get("symbol") != f_state.get("active_symbol"):
+            f_state["active_symbol"] = contract["symbol"]
+            f_state["active_token"] = str(contract["token"])
+            f_state["expiry_date"] = str(contract["expiry_date"])
+            state_changed = True
+        if state_changed:
+            save_futures_state(f_state)
+
+        # Check the held contract's last bar before rolling.
+        self._roll_f1(self.active_positions.get("f1"), contract, today_date, ist_now)
+
+    def _roll_f1(self, cur_pos, contract, today_date, ist_now):
+        """Roll with real quotes and retain the hybrid spot risk state."""
         if cur_pos is not None and contract is not None:
             pos_contract = cur_pos.get("contract") or {}
             pos_exp_raw = pos_contract.get("expiry_date") or pos_contract.get("expiry")
@@ -857,7 +968,8 @@ class LivePaperTrader:
                         print(f"[WARN] Failed to send F1 rollover exit alert: {e}")
                     self.on_futures_exit(closed)
 
-                    basis_diff = new_raw - old_raw
+                    hybrid = cur_pos.get("hybrid_165", False)
+                    basis_diff = 0 if hybrid else new_raw - old_raw
                     direction = str(closed["direction"]).upper()
                     new_entry = round((new_raw + slip) if direction == "LONG" else (new_raw - slip), 2)
                     new_sl = round(float(cur_pos.get("sl_p", 0.0)) + basis_diff, 2)
@@ -891,6 +1003,11 @@ class LivePaperTrader:
                         "overnight": True,
                         "data_feed": f"Angel One Real Futures ({next_c['symbol']} Rollover)",
                     }
+                    if hybrid:
+                        for field in ("hybrid_165", "spot_entry", "peak_pts", "stop_stage", "sl_p", "be_trigger_p"):
+                            new_pos[field] = cur_pos[field]
+                        new_pos["pool_equity"] = futures_paper_equity()
+                        new_sl = new_pos["sl_p"]
                     try:
                         new_pos["entry_alert_accepted"] = send_futures_entry_alert(
                             strategy=config.F1_STRATEGY_NAME,
@@ -901,9 +1018,9 @@ class LivePaperTrader:
                             rsi_val=float(new_pos.get("rsi_entry", 50.0)),
                             atr_val=float(new_pos.get("atr_entry", 0.0)),
                             lots=n_lots,
-                            qty=new_lot_size * n_lots,
+                            qty=new_lot_size,
                             margin_cost=new_pos["cost"],
-                            pool_capital=config.FUTURES_INITIAL_CAPITAL,
+                            pool_capital=new_pos.get("pool_equity", config.FUTURES_INITIAL_CAPITAL),
                             time_str=ist_now.strftime("%H:%M:%S"),
                             date_str=str(today_date),
                         )
@@ -913,107 +1030,6 @@ class LivePaperTrader:
 
                     sync_futures_candles(self.smart_api, today_date, exclude_expiry_today=True)
                     return
-
-        if cur_pos and contract and cur_pos.get("symbol") and contract.get("symbol") != cur_pos["symbol"]:
-            print("[WARN] F1 waiting for candles from the held contract")
-            return
-
-        # 2. Fetch live LTP for Futures SL & bar-close accuracy
-        live_ltp = None
-        if self.smart_api and contract and contract.get("token"):
-            try:
-                ltp_res = self.smart_api.ltpData(contract.get("exch_seg", "NFO"), contract["symbol"], str(contract["token"]))
-                if ltp_res and ltp_res.get("status") and ltp_res.get("data") and float(ltp_res["data"].get("ltp", 0)) > 0:
-                    live_ltp = round(float(ltp_res["data"]["ltp"]), 2)
-            except Exception:
-                pass
-
-        last_1m_ts = datetime.fromisoformat(f_state["last_1m_bar"]) if f_state.get("last_1m_bar") else None
-        last_15m_ts = datetime.fromisoformat(f_state["last_15m_bar"]) if f_state.get("last_15m_bar") else None
-
-        new_pos, opened_events, closed_events, new_1m_ts, new_15m_ts = step_futures_bars(
-            df_fut_1m=df_fut_1m,
-            active_pos=cur_pos,
-            last_1m_ts=last_1m_ts,
-            last_15m_ts=last_15m_ts,
-            now_dt=ist_now,
-            contract=contract,
-            live_ltp=live_ltp,
-        )
-
-        def record_entry(entry):
-            e_dt = entry["entry_time"]
-            try:
-                entry["entry_alert_accepted"] = send_futures_entry_alert(
-                    strategy=config.F1_STRATEGY_NAME,
-                    symbol=str(entry.get("symbol", "NIFTYFUT")),
-                    direction=str(entry.get("direction", "LONG")),
-                    entry_p=float(entry.get("entry_p", 0.0)),
-                    sl_p=float(entry.get("sl_p", 0.0)),
-                    rsi_val=float(entry.get("rsi_entry", 50.0)),
-                    atr_val=float(entry.get("atr_entry", 0.0)),
-                    lots=int(entry.get("lots", config.FUTURES_LOTS)),
-                    qty=int(entry.get("lot_size", config.LOT_SIZE)),
-                    margin_cost=float(entry.get("cost", config.FUTURES_MARGIN_PER_LOT)),
-                    pool_capital=config.FUTURES_INITIAL_CAPITAL,
-                    time_str=e_dt.strftime("%H:%M:%S") if hasattr(e_dt, "strftime") else str(e_dt),
-                    date_str=e_dt.strftime("%Y-%m-%d") if hasattr(e_dt, "strftime") else str(today_date),
-                )
-            except Exception as e:
-                print(f"[WARN] Failed to send F1 entry alert: {e}")
-            self.on_futures_entry(entry)
-        pending_entries = iter(opened_events)
-        entry = next(pending_entries, None)
-        for tr_close in closed_events:
-            if entry and entry["signal_time"] == tr_close.get("signal_time"):
-                record_entry(entry)
-                entry = next(pending_entries, None)
-            try:
-                tr_close["exit_alert_accepted"] = send_futures_exit_alert(
-                    strategy=config.F1_STRATEGY_NAME,
-                    symbol=str(tr_close.get("symbol", "")),
-                    direction=str(tr_close.get("direction", "LONG")),
-                    entry_p=float(tr_close.get("entry_p", 0.0)),
-                    exit_p=float(tr_close.get("exit_p", 0.0)),
-                    exit_reason=str(tr_close.get("exit_reason", "")),
-                    gross_pnl=float(tr_close.get("gross_pnl", 0.0)),
-                    charges=float(tr_close.get("charges", 0.0)),
-                    net_pnl=float(tr_close.get("net_pnl", 0.0)),
-                    entry_date=str(tr_close.get("entry_date", "")),
-                    entry_time=str(tr_close.get("entry_time", "")),
-                    exit_date=str(tr_close.get("exit_date", "")),
-                    time_str=str(tr_close.get("exit_time", "")),
-                )
-            except Exception as e:
-                print(f"[WARN] Failed to send F1 exit alert: {e}")
-            self.on_futures_exit(tr_close)
-
-        if entry is not None and new_pos is not None:
-            record_entry(new_pos)
-        elif new_pos is not None and not opened_events:
-            self.active_positions["f1"] = new_pos
-            if cur_pos is None or (
-                cur_pos.get("high_p") != new_pos.get("high_p")
-                or cur_pos.get("low_p") != new_pos.get("low_p")
-                or cur_pos.get("be_armed") != new_pos.get("be_armed")
-                or cur_pos.get("sl_p") != new_pos.get("sl_p")
-            ):
-                self.save_active_positions()
-
-        state_changed = False
-        if new_1m_ts is not None and new_1m_ts.isoformat() != f_state.get("last_1m_bar"):
-            f_state["last_1m_bar"] = new_1m_ts.isoformat()
-            state_changed = True
-        if new_15m_ts is not None and new_15m_ts.isoformat() != f_state.get("last_15m_bar"):
-            f_state["last_15m_bar"] = new_15m_ts.isoformat()
-            state_changed = True
-        if contract and contract.get("symbol") != f_state.get("active_symbol"):
-            f_state["active_symbol"] = contract["symbol"]
-            f_state["active_token"] = str(contract["token"])
-            f_state["expiry_date"] = str(contract["expiry_date"])
-            state_changed = True
-        if state_changed:
-            save_futures_state(f_state)
 
     def run_live_loop(self):
         """Continuously monitors Options S1-S2 + NIFTY Futures F1 during market hours."""
@@ -1068,7 +1084,7 @@ class LivePaperTrader:
             # 1. Sync live candles from Angel One SmartAPI
             try:
                 if self.smart_api:
-                    df_all = sync_and_update_candles(self.smart_api, CANDLE_FILE, "99926000")
+                    df_all = sync_and_update_candles(self.smart_api, CANDLE_FILE, "99926000", refresh_overlap=True)
                 else:
                     df_all = pd.read_csv(CANDLE_FILE) if os.path.exists(CANDLE_FILE) else pd.DataFrame()
             except Exception as e:
@@ -1101,6 +1117,7 @@ class LivePaperTrader:
                 continue
 
             eval_now = get_ist_now()
+            f1_spot = df_all  # include current minute open only for F1 fills
             if not df_all.empty:
                 df_all["timestamp"] = pd.to_datetime(df_all["timestamp"]).dt.tz_localize(None)
                 df_all = df_all[df_all["timestamp"] < pd.Timestamp(eval_now).floor("min")]
@@ -1132,7 +1149,7 @@ class LivePaperTrader:
 
             if config.F1_ENABLED and self.target_strategy in ["all", "futures", "f1"] and not df_fut.empty:
                 try:
-                    self.process_live_futures_f1(df_fut, today_date, eval_now, contract=fut_contract)
+                    self.process_live_futures_f1(df_fut, today_date, eval_now, contract=fut_contract, df_spot_1m=f1_spot)
                 except Exception as e:
                     print(f"[WARN] Futures F1 live error: {e}")
 
@@ -1154,7 +1171,7 @@ class LivePaperTrader:
         if self.smart_api:
             try:
                 print("[EOD] Syncing final candles from Angel One before audit...")
-                sync_and_update_candles(self.smart_api, CANDLE_FILE, "99926000")
+                sync_and_update_candles(self.smart_api, CANDLE_FILE, "99926000", refresh_overlap=True)
                 time.sleep(1.5)
                 sync_and_update_candles(self.smart_api, BANKNIFTY_CANDLE_FILE, "99926009")
                 if config.F1_ENABLED:
@@ -1182,7 +1199,7 @@ class LivePaperTrader:
 
         if config.F1_ENABLED and not df_fut.empty:
             try:
-                self.process_live_futures_f1(df_fut, today, close_time, contract=fut_contract)
+                self.process_live_futures_f1(df_fut, today, close_time, contract=fut_contract, df_spot_1m=df_all)
             except Exception as e:
                 print(f"[WARN] EOD Futures reconciliation error: {e}")
 

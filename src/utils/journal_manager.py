@@ -47,6 +47,20 @@ def get_futures_journal_path() -> str:
     return os.path.join(DATA_DIR, "futures_journal.csv")
 
 
+def futures_paper_equity() -> float:
+    """Rebuild the isolated F1 pool from booked forward-paper results."""
+    path = get_futures_journal_path()
+    if not os.path.exists(path):
+        return config.FUTURES_INITIAL_CAPITAL
+    rows = pd.read_csv(path)
+    if "record_type" in rows:
+        rows = rows[rows["record_type"] == "forward_paper"]
+    net = pd.to_numeric(rows["net_pnl"], errors="raise")
+    if net.isna().any() or net.isin([float("inf"), -float("inf")]).any():
+        raise ValueError("Invalid F1 journal P&L")
+    return round(config.FUTURES_INITIAL_CAPITAL + float(net.sum()), 2)
+
+
 def get_futures_state_path() -> str:
     if FUTURES_STATE_JSON != DEFAULT_FUTURES_STATE_JSON:
         return FUTURES_STATE_JSON

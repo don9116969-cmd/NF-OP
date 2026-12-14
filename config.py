@@ -95,7 +95,13 @@ class TradingConfig:
     F1_SLOW_SMA: int = 30
     F1_ATR_LEN: int = 14
     F1_ATR_SL_MULT: float = 2.0                # SL = signal close +/- 2.0 * ATR(14)
-    F1_BE_TRIGGER_R: float = 1.5               # Arm Breakeven Stop Lock once favorable move reaches +1.5R
+    F1_BE_TRIGGER_R: float = 2.0
+    F1_LOCK_TRIGGER: float = 165.0
+    F1_LOCK_POINTS: float = 50.0
+    F1_TRAIL_TRIGGER: float = 350.0
+    F1_TRAIL_SHARE: float = 0.60
+    F1_SPOT_OFFSET: float = 1.0
+    F1_EQUITY_PER_LOT: float = 350000.0
     F1_BE_OFFSET_PTS: float = 15.0             # Lock SL to Entry +/- 15.0 pts once BE is armed
     F1_RSI_LEN: int = 14
     F1_RSI_BULL: float = 50.0                  # Long entry & reversal filter: RSI > 50

@@ -38,8 +38,10 @@ The system operates across **two isolated capital pools**:
 
 ### F1. Futures F1: Nifty 15M SMA 10/30 Trend *(Dedicated ₹3,50,000 Pool · Overnight ON)*
 * **Contract**: Active front-month `NFO FUTIDX NIFTY` (auto-resolved from Angel One Scrip Master + auto-rollover on expiry day).
-* **Signal**: Completed 15-Minute bar `SMA(10)` crosses `SMA(30)` with Wilder `RSI(14) > 50` (LONG entry & reversal) / `< 40` (SHORT entry & reversal).
-* **Exit Rules**: **2.0× Wilder ATR(14)** Stop Loss (monitored on `1m` bars with `09:15` gap-open protection), **+1.5R Breakeven Stop Lock** (ratchets SL to `Entry ± 15 pts` from the next 1m bar once +1.5R favorable excursion is reached), or **Opposite Crossover Reversal**. Never force-closes at `15:05`/`15:15` EOD.
+* **Hybrid 165 paper strategy.** Completed 15-minute NIFTY spot SMA 10/30 crossovers require Wilder RSI(14) above 50 for longs or below 40 for shorts. Opposite qualifying signals reverse the position.
+* **Spot risk.** The initial stop sits two Wilder ATR(14) from the signal close. Measure peak movement from the next spot open plus one point for longs or minus one for shorts. At each 15-minute close, lock 15 points at 2R, 50 points at 165 and 60% of peak from 350 (nearest 0.05). Keep the tightest level.
+* **Paper fills.** Check the previous stop against completed 5-minute spot ranges. Fill on the next actual futures open with one point of slippage per side and existing charges. Missing required candles block replay until repaired. Alerts may arrive later than simulated fills, especially during catch-up after the scheduled loop ends at 15:05 IST.
+* **Uncapped sizing.** One lot per full ₹3,50,000 of F1 equity, minimum one. Use booked forward-paper net results plus open P&L at the signal close on reversals. Options capital stays separate. Rolls retain the lot count, spot reference, peak and stop across changes in futures basis. Positions opened before migration keep the old exit rules until flat.
 
 ---
 

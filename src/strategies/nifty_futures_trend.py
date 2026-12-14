@@ -1,4 +1,5 @@
 """
+Legacy futures-only replay and shared indicators. See f1_hybrid.py for current F1.
 Futures F1: Nifty 15M SMA 10/30 Trend Engine (Overnight Persistent Swing System).
 Matches the verified 12-year PineScript/Python backtest rules:
 - Timeframe: Completed 15-Minute NIFTY Futures candles (built from 1m OHLCV bars)
@@ -287,6 +288,7 @@ def step_futures_bars(
     live_ltp: Optional[float] = None,
     be_trigger_r: float = None,
     be_offset_pts: float = None,
+    close_only: bool = False,
 ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], Optional[datetime.datetime], Optional[datetime.datetime]]:
     """
     Deterministically advances Futures F1 state chronologically over all newly completed
@@ -362,7 +364,7 @@ def step_futures_bars(
 
         def _try_open(sig_dir: int, fill_raw: float, exec_dt: datetime.datetime, r15_row: pd.Series):
             nonlocal pos
-            if pos is not None:
+            if close_only or pos is not None:
                 return
             ref_c = float(r15_row["close"])
             atr_val = float(r15_row["atr"])

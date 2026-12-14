@@ -24,8 +24,9 @@ from src.strategies.nifty_1m_scalper import evaluate_strategy_2
 from src.strategies.nifty_futures_trend import (
     resample_completed_15m_bars,
     compute_futures_15m_indicators,
-    step_futures_bars,
 )
+from src.strategies.f1_hybrid import step_hybrid_f1
+from src.utils.journal_manager import futures_paper_equity
 from src.data.real_option_feed import (
     get_active_option_contract,
     get_active_futures_contract,
@@ -550,7 +551,7 @@ def run():
     if api:
         print("[CONNECTED] Angel One SmartAPI connected successfully.")
         import time as time_lib
-        df_all = sync_and_update_candles(api, CANDLE_FILE, "99926000")
+        df_all = sync_and_update_candles(api, CANDLE_FILE, "99926000", refresh_overlap=True)
         time_lib.sleep(1.5)  # Enforce 1.5s pause to prevent Angel One rate limit between instruments
         df_bn = sync_and_update_candles(api, BANKNIFTY_CANDLE_FILE, "99926009")
         time_lib.sleep(1.5)
@@ -727,7 +728,8 @@ def run():
         f_cur = all_pos.get("f1")
         l1m = datetime.datetime.fromisoformat(f_state["last_1m_bar"]) if f_state.get("last_1m_bar") else None
         l15m = datetime.datetime.fromisoformat(f_state["last_15m_bar"]) if f_state.get("last_15m_bar") else None
-        new_f, opened_f, closed_f, nl1m, nl15m = step_futures_bars(
+        new_f, opened_f, closed_f, nl1m, nl15m = step_hybrid_f1(
+            df_spot_1m=df_all, equity=futures_paper_equity(),
             df_fut_1m=df_fut,
             active_pos=f_cur,
             last_1m_ts=l1m,
@@ -773,7 +775,7 @@ def run():
                     lots=int(new_f.get("lots", config.FUTURES_LOTS)),
                     qty=int(new_f.get("lot_size", config.LOT_SIZE)),
                     margin_cost=float(new_f.get("cost", config.FUTURES_MARGIN_PER_LOT)),
-                    pool_capital=config.FUTURES_INITIAL_CAPITAL,
+                    pool_capital=new_f.get("pool_equity", config.FUTURES_INITIAL_CAPITAL),
                     time_str=e_dt.strftime("%H:%M:%S") if hasattr(e_dt, "strftime") else str(e_dt),
                     date_str=e_dt.strftime("%Y-%m-%d") if hasattr(e_dt, "strftime") else str(target_date),
                 )
