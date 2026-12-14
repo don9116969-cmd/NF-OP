@@ -1,4 +1,37 @@
 {
+  "s2": {
+    "signal_time": "2026-12-14T09:25:00",
+    "entry_time": "2026-12-14T09:26:21.610799",
+    "spot_entry": 25917.25,
+    "strike": 25900,
+    "opt_type": "PE",
+    "symbol": "NIFTY15DEC2625900PE",
+    "entry_p": 104.67,
+    "cost": 6803.55,
+    "target_p": 115.14,
+    "sl_p": 92.63,
+    "contract": {
+      "token": "52815",
+      "symbol": "NIFTY15DEC2625900PE",
+      "expiry": "15DEC2026",
+      "expiry_date": "2026-12-15",
+      "exch_seg": "NFO",
+      "lotsize": "65"
+    },
+    "high_p": 104.67,
+    "low_p": 104.67,
+    "data_feed": "Real Option Tick",
+    "paper_only": true,
+    "entry_alert_accepted": true,
+    "entry_depth": {
+      "observed_at": "2026-12-14T09:26:22.884858",
+      "side": "ask",
+      "quotes": {
+        "52815": 105.7
+      }
+    },
+    "strategy_name": "Strategy 2: Nifty 1M Pullback Scalper"
+  },
   "f1": {
     "signal_time": "2026-12-11T13:45:00",
     "signal_15m_bar": "2026-12-11T13:30:00",
@@ -21,15 +54,15 @@
     "entry_p": 25986.0,
     "cost": 165000.0,
     "target_p": 0.0,
-    "sl_p": 25881.17,
+    "sl_p": 26001.0,
     "init_risk": 100.8311,
-    "be_armed": false,
+    "be_armed": true,
     "be_trigger_p": 26137.25,
     "atr_entry": 50.42,
     "rsi_entry": 64.73,
     "sma_fast": 25882.72,
     "sma_slow": 25857.83,
-    "high_p": 26057.4,
+    "high_p": 26175.0,
     "low_p": 25952.6,
     "lots": 1,
     "lot_size": 65,
