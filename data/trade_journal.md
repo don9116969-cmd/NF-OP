@@ -1,24 +1,23 @@
 # 📈 Live Options + Futures Trading Journal & Paper Execution Log
 
-*Last Updated: 2026-12-14 10:02:37 IST*
+*Last Updated: 2026-12-14 15:05:22 IST*
 
 ---
 
 ## 🟢 Live Active Open Positions (In-Flight)
 
-| Strategy | Side | Strike / Contract | Entry Time | Entry Price | Target / Exit Rule | Stop Loss | Capital / Margin | Status |
-|:---|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|
-| **Strategy 1: BankNIFTY 15M Directional Breakout** | `PE` | 62600 | 10:02:35 | ₹298.43 | ₹537.17 | ₹223.82 | ₹8,952.90 | `🟢 ACTIVE / IN-PROGRESS` |
+> ℹ️ **No active open positions currently in-flight.**  
+> *Bot is actively scanning 1-minute Options & 15-minute NIFTY Futures candles.*
 
 ---
 
 ## 📊 Options Core Performance Summary (S1, S2 Paper-Only)
 
 - **Starting Options Pool**: INR 38,000.00
-- **Total Executed Option Trades**: 89
-- **Win Rate**: 49.4% (44 Wins / 45 Losses)
-- **Net Realized Options PnL**: **INR +27,608.25**
-- **Current Options Balance**: **INR +65,608.25** (+72.7% Return)
+- **Total Executed Option Trades**: 90
+- **Win Rate**: 48.9% (44 Wins / 46 Losses)
+- **Net Realized Options PnL**: **INR +27,565.87**
+- **Current Options Balance**: **INR +65,565.87** (+72.5% Return)
 
 ---
 
@@ -41,7 +40,7 @@
 
 | Strategy | Closed trades | Net paper P&L | Trades with paired quotes | Net at sampled quotes |
 |---|---:|---:|---:|---:|
-| Strategy 1: BankNIFTY 15M Directional Breakout | 3 | INR -2,562.33 | 3 | INR -2,338.41 |
+| Strategy 1: BankNIFTY 15M Directional Breakout | 4 | INR -2,604.71 | 4 | INR -2,303.47 |
 | Strategy 2: BankNIFTY 15M Directional Breakout | 5 | INR -2,891.79 | 4 | INR -5,059.45 |
 | Strategy 2: Nifty 1M Pullback Scalper | 9 | INR -2,317.72 | 9 | INR -2,836.49 |
 | Strategy 3: Nifty 1M Pullback Scalper | 1 | INR -974.18 | 1 | INR -1,103.43 |
@@ -140,4 +139,5 @@
 | 2026-12-11 | Strategy 1: BankNIFTY 15M Directional Breakout | CE | BANKNIFTY29DEC2666200CE | 12:37:46 | 15:05:21 | ₹307.08 | ₹382.98 | ₹9212.40 | **+₹2203.59** | EOD Squareoff (15:05) | Angel One Real Traded LTP (BANKNIFTY29DEC2666200CE) |
 | 2026-12-14 | Strategy 2: Nifty 1M Pullback Scalper | PE | NIFTY15DEC2625900PE | 09:26:21 | 09:28:18 | ₹104.67 | ₹114.56 | ₹6803.55 | **+₹578.29** | Target Hit (+10%) | Real Option Tick |
 | 2026-12-14 | Strategy 2: Nifty 1M Pullback Scalper | PE | NIFTY15DEC2625900PE | 09:39:19 | 09:43:17 | ₹109.39 | ₹96.33 | ₹7110.35 | **-₹911.33** | SL Hit (-11.5%) | Real Option Tick |
+| 2026-12-14 | Strategy 1: BankNIFTY 15M Directional Breakout | PE | BANKNIFTY29DEC2662600PE | 10:02:35 | 15:05:16 | ₹298.43 | ₹299.30 | ₹8952.90 | **-₹42.38** | EOD Squareoff (15:05) | Angel One Real Traded LTP (BANKNIFTY29DEC2662600PE) |
 
