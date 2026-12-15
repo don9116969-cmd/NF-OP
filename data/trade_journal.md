@@ -1,13 +1,14 @@
 # 📈 Live Options + Futures Trading Journal & Paper Execution Log
 
-*Last Updated: 2026-12-15 09:52:14 IST*
+*Last Updated: 2026-12-15 09:56:30 IST*
 
 ---
 
 ## 🟢 Live Active Open Positions (In-Flight)
 
-> ℹ️ **No active open positions currently in-flight.**  
-> *Bot is actively scanning 1-minute Options & 15-minute NIFTY Futures candles.*
+| Strategy | Side | Strike / Contract | Entry Time | Entry Price | Target / Exit Rule | Stop Loss | Capital / Margin | Status |
+|:---|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Strategy 1: BankNIFTY 15M Directional Breakout** | `PE` | 62900 | 09:56:29 | ₹308.99 | ₹556.18 | ₹231.74 | ₹9,269.70 | `🟢 ACTIVE / IN-PROGRESS` |
 
 ---
 
