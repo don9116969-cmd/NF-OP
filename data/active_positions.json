@@ -29,57 +29,8 @@
       }
     },
     "strategy_name": "Strategy 1: BankNIFTY 15M Directional Breakout",
-    "high_p": 302.45,
-    "low_p": 297.28
-  },
-  "f1": {
-    "hybrid_165": true,
-    "direction": "LONG",
-    "opt_type": "LONG",
-    "instrument_type": "FUTURES",
-    "signal_time": "2026-12-15T11:15:00",
-    "signal_15m_bar": "2026-12-15T11:00:00",
-    "entry_time": "2026-12-15T11:15:00",
-    "entry_date": "2026-12-15",
-    "entry_p": 25911.0,
-    "spot_entry": 25867.55,
-    "sl_p": 25765.833967088125,
-    "init_risk": 98.56603291187744,
-    "stop_stage": "ATR",
-    "peak_pts": 133.45,
-    "be_armed": false,
-    "be_trigger_p": 26064.682065823756,
-    "atr_entry": 49.28301645593872,
-    "rsi_entry": 50.124636409607014,
-    "sma_fast": 25870.645,
-    "sma_slow": 25868.613333333335,
-    "high_p": 25911.0,
-    "low_p": 25911.0,
-    "target_p": 0.0,
-    "lots": 1,
-    "lot_size": 65,
-    "cost": 165000.0,
-    "pool_equity": 356727.42,
-    "contract": {
-      "token": "58875",
-      "symbol": "NIFTY29DEC26FUT",
-      "expiry": "29DEC2026",
-      "expiry_date": "2026-12-29",
-      "exch_seg": "NFO",
-      "lotsize": "65"
-    },
-    "symbol": "NIFTY29DEC26FUT",
-    "strike": "NIFTY29DEC26FUT",
-    "overnight": true,
-    "data_feed": "Angel One NIFTY spot / futures (165)",
-    "entry_alert_accepted": true,
-    "entry_depth": {
-      "observed_at": "2026-12-15T11:16:26.200185",
-      "side": "ask",
-      "quotes": {
-        "58875": 25925.6
-      }
-    },
-    "strategy_name": "Futures F1: Nifty 15M SMA 10/30 Trend"
+    "high_p": 314.2,
+    "low_p": 297.28,
+    "last_option_bar": "2026-12-16T09:41:00"
   }
 }
