@@ -1,6 +1,6 @@
 # 📈 Live Options + Futures Trading Journal & Paper Execution Log
 
-*Last Updated: 2026-12-16 09:53:22 IST*
+*Last Updated: 2026-12-16 10:01:20 IST*
 
 ---
 
@@ -10,6 +10,7 @@
 |:---|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Strategy 1: BankNIFTY 15M Directional Breakout** | `PE` | 62300 | 09:37:32 | ₹297.28 | ₹535.10 | ₹222.96 | ₹8,918.40 | `🟢 ACTIVE / IN-PROGRESS` |
 | **Strategy 2: Nifty 1M Pullback Scalper** | `PE` | 25650 | 09:53:21 | ₹138.49 | ₹152.34 | ₹122.56 | ₹9,001.85 | `🟢 ACTIVE / IN-PROGRESS` |
+| **Futures F1: Nifty 15M SMA 10/30 Trend** | `SHORT` | NIFTY29DEC26FUT | 2026-12-16 10:00:00 | ₹25,829.00 | Opposite SMA 10/30 Reversal | ₹25858.08 | ₹165,000.00 | `🌙 OVERNIGHT ACTIVE` |
 
 ---
 

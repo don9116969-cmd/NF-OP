@@ -31,7 +31,7 @@
     "strategy_name": "Strategy 1: BankNIFTY 15M Directional Breakout",
     "high_p": 398.05,
     "low_p": 297.28,
-    "last_option_bar": "2026-12-16T09:52:00"
+    "last_option_bar": "2026-12-16T10:00:00"
   },
   "s2": {
     "signal_time": "2026-12-16T09:52:00",
@@ -53,7 +53,7 @@
       "lotsize": "65"
     },
     "high_p": 138.49,
-    "low_p": 138.49,
+    "low_p": 123.8,
     "data_feed": "Real Option Tick",
     "paper_only": true,
     "entry_alert_accepted": true,
@@ -65,5 +65,55 @@
       }
     },
     "strategy_name": "Strategy 2: Nifty 1M Pullback Scalper"
+  },
+  "f1": {
+    "hybrid_165": true,
+    "direction": "SHORT",
+    "opt_type": "SHORT",
+    "instrument_type": "FUTURES",
+    "signal_time": "2026-12-16T10:00:00",
+    "signal_15m_bar": "2026-12-16T09:45:00",
+    "entry_time": "2026-12-16T10:00:00",
+    "entry_date": "2026-12-16",
+    "entry_p": 25829.0,
+    "spot_entry": 25751.95,
+    "sl_p": 25858.08277905552,
+    "init_risk": 105.23277905552067,
+    "stop_stage": "ATR",
+    "peak_pts": 0.0,
+    "be_armed": false,
+    "be_trigger_p": 25541.48444188896,
+    "atr_entry": 52.61638952776033,
+    "rsi_entry": 31.19336464716993,
+    "sma_fast": 25885.045000000002,
+    "sma_slow": 25894.641666666666,
+    "high_p": 25829.0,
+    "low_p": 25829.0,
+    "target_p": 0.0,
+    "lots": 1,
+    "lot_size": 65,
+    "cost": 165000.0,
+    "pool_equity": 350306.77,
+    "contract": {
+      "token": "58875",
+      "symbol": "NIFTY29DEC26FUT",
+      "expiry": "29DEC2026",
+      "expiry_date": "2026-12-29",
+      "exch_seg": "NFO",
+      "lotsize": "65"
+    },
+    "symbol": "NIFTY29DEC26FUT",
+    "strike": "NIFTY29DEC26FUT",
+    "overnight": true,
+    "data_feed": "Angel One NIFTY spot / futures (165)",
+    "entry_alert_accepted": true,
+    "entry_depth": {
+      "observed_at": "2026-12-16T10:01:20.188973",
+      "side": "bid",
+      "quotes": {
+        "58875": 25830.8
+      }
+    },
+    "strategy_name": "Futures F1: Nifty 15M SMA 10/30 Trend"
   }
 }
