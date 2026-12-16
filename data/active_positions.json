@@ -1,4 +1,37 @@
 {
+  "s2": {
+    "signal_time": "2026-12-16T09:35:00",
+    "entry_time": "2026-12-16T09:36:26.431328",
+    "spot_entry": 25802.7,
+    "strike": 25750,
+    "opt_type": "PE",
+    "symbol": "NIFTY22DEC2625750PE",
+    "entry_p": 145.42,
+    "cost": 9452.3,
+    "target_p": 159.96,
+    "sl_p": 128.7,
+    "contract": {
+      "token": "58667",
+      "symbol": "NIFTY22DEC2625750PE",
+      "expiry": "22DEC2026",
+      "expiry_date": "2026-12-22",
+      "exch_seg": "NFO",
+      "lotsize": "65"
+    },
+    "high_p": 145.42,
+    "low_p": 145.42,
+    "data_feed": "Real Option Tick",
+    "paper_only": true,
+    "entry_alert_accepted": true,
+    "entry_depth": {
+      "observed_at": "2026-12-16T09:36:27.613221",
+      "side": "ask",
+      "quotes": {
+        "58667": 149.45
+      }
+    },
+    "strategy_name": "Strategy 2: Nifty 1M Pullback Scalper"
+  },
   "f1": {
     "hybrid_165": true,
     "direction": "LONG",
