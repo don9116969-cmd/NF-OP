@@ -1,6 +1,6 @@
 # 📈 Live Options + Futures Trading Journal & Paper Execution Log
 
-*Last Updated: 2026-12-17 14:18:13 IST*
+*Last Updated: 2026-12-17 14:18:18 IST*
 
 ---
 
@@ -9,6 +9,7 @@
 | Strategy | Side | Strike / Contract | Entry Time | Entry Price | Target / Exit Rule | Stop Loss | Capital / Margin | Status |
 |:---|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Strategy 1: BankNIFTY 15M Directional Breakout** | `CE` | 65000 | 10:04:31 | ₹293.36 | ₹528.05 | ₹220.02 | ₹8,800.80 | `🟢 ACTIVE / IN-PROGRESS` |
+| **Futures F1: Nifty 15M SMA 10/30 Trend** | `LONG` | NIFTY29DEC26FUT | 2026-12-17 14:15:00 | ₹25,735.00 | Opposite SMA 10/30 Reversal | ₹25567.79 | ₹165,000.00 | `🌙 OVERNIGHT ACTIVE` |
 
 ---
 
