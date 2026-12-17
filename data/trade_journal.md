@@ -1,6 +1,6 @@
 # 📈 Live Options + Futures Trading Journal & Paper Execution Log
 
-*Last Updated: 2026-12-17 10:04:32 IST*
+*Last Updated: 2026-12-17 14:18:13 IST*
 
 ---
 
@@ -9,7 +9,6 @@
 | Strategy | Side | Strike / Contract | Entry Time | Entry Price | Target / Exit Rule | Stop Loss | Capital / Margin | Status |
 |:---|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Strategy 1: BankNIFTY 15M Directional Breakout** | `CE` | 65000 | 10:04:31 | ₹293.36 | ₹528.05 | ₹220.02 | ₹8,800.80 | `🟢 ACTIVE / IN-PROGRESS` |
-| **Futures F1: Nifty 15M SMA 10/30 Trend** | `SHORT` | NIFTY29DEC26FUT | 2026-12-16 10:00:00 | ₹25,829.00 | Opposite SMA 10/30 Reversal | ₹25701.95 | ₹165,000.00 | `🌙 OVERNIGHT ACTIVE` |
 
 ---
 
@@ -26,16 +25,17 @@
 ## ⚡ Futures F1: Nifty 15M SMA 10/30 Trend (Dedicated ₹3,50,000 Pool · Overnight ON)
 
 - **Starting Futures Pool**: INR 350,000.00 (1 Lot Margin ~INR 165,000)
-- **Total Closed Futures Trades**: 3
-- **Win Rate**: 33.3% (1 Wins / 2 Losses)
-- **Net Realized Futures PnL**: **INR +306.77**
-- **Current Futures Balance**: **INR +350,306.77** (+0.1% Return)
+- **Total Closed Futures Trades**: 4
+- **Win Rate**: 50.0% (2 Wins / 2 Losses)
+- **Net Realized Futures PnL**: **INR +5,417.57**
+- **Current Futures Balance**: **INR +355,417.57** (+1.5% Return)
 
 | Entry | Exit | Dir | Contract | Entry P | Exit P | ATR SL | Charges | Net PnL | Exit Reason |
 |:---|:---|:---:|:---|---:|---:|---:|---:|---:|:---|
 | 2026-12-09 09:30:20 | 2026-12-11 13:45:15 | SHORT | NIFTY29DEC26FUT | ₹26,117.00 | ₹25,986.00 | ₹26,102.00 | ₹1009.71 | **+₹7,505.29** | Reversal Signal |
 | 2026-12-11 13:45:15 | 2026-12-14 09:26:17 | LONG | NIFTY29DEC26FUT | ₹25,986.00 | ₹25,989.50 | ₹26,001.00 | ₹1005.37 | **-₹777.87** | BE SL Hit (+15 pts) |
 | 2026-12-15 11:15:00 | 2026-12-16 09:40:00 | LONG | NIFTY29DEC26FUT | ₹25,911.00 | ₹25,827.60 | ₹25,765.83 | ₹999.65 | **-₹6,420.65** | ATR spot SL |
+| 2026-12-16 10:00:00 | 2026-12-17 14:15:00 | SHORT | NIFTY29DEC26FUT | ₹25,829.00 | ₹25,735.00 | ₹25,701.95 | ₹999.20 | **+₹5,110.80** | Reversal Signal |
 
 ---
 
