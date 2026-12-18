@@ -1,6 +1,6 @@
 # 📈 Live Options + Futures Trading Journal & Paper Execution Log
 
-*Last Updated: 2026-12-18 09:21:17 IST*
+*Last Updated: 2026-12-18 09:23:36 IST*
 
 ---
 
@@ -9,7 +9,6 @@
 | Strategy | Side | Strike / Contract | Entry Time | Entry Price | Target / Exit Rule | Stop Loss | Capital / Margin | Status |
 |:---|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|
 | **Strategy 2: Nifty 1M Pullback Scalper** | `PE` | 25600 | 09:21:16 | ₹145.22 | ₹159.74 | ₹128.52 | ₹9,439.30 | `🟢 ACTIVE / IN-PROGRESS` |
-| **Futures F1: Nifty 15M SMA 10/30 Trend** | `LONG` | NIFTY29DEC26FUT | 2026-12-17 14:15:00 | ₹25,735.00 | Opposite SMA 10/30 Reversal | ₹25567.79 | ₹165,000.00 | `🌙 OVERNIGHT ACTIVE` |
 
 ---
 
@@ -26,10 +25,10 @@
 ## ⚡ Futures F1: Nifty 15M SMA 10/30 Trend (Dedicated ₹3,50,000 Pool · Overnight ON)
 
 - **Starting Futures Pool**: INR 350,000.00 (1 Lot Margin ~INR 165,000)
-- **Total Closed Futures Trades**: 4
-- **Win Rate**: 50.0% (2 Wins / 2 Losses)
-- **Net Realized Futures PnL**: **INR +5,417.57**
-- **Current Futures Balance**: **INR +355,417.57** (+1.5% Return)
+- **Total Closed Futures Trades**: 5
+- **Win Rate**: 40.0% (2 Wins / 3 Losses)
+- **Net Realized Futures PnL**: **INR -1,223.97**
+- **Current Futures Balance**: **INR +348,776.03** (-0.3% Return)
 
 | Entry | Exit | Dir | Contract | Entry P | Exit P | ATR SL | Charges | Net PnL | Exit Reason |
 |:---|:---|:---:|:---|---:|---:|---:|---:|---:|:---|
@@ -37,6 +36,7 @@
 | 2026-12-11 13:45:15 | 2026-12-14 09:26:17 | LONG | NIFTY29DEC26FUT | ₹25,986.00 | ₹25,989.50 | ₹26,001.00 | ₹1005.37 | **-₹777.87** | BE SL Hit (+15 pts) |
 | 2026-12-15 11:15:00 | 2026-12-16 09:40:00 | LONG | NIFTY29DEC26FUT | ₹25,911.00 | ₹25,827.60 | ₹25,765.83 | ₹999.65 | **-₹6,420.65** | ATR spot SL |
 | 2026-12-16 10:00:00 | 2026-12-17 14:15:00 | SHORT | NIFTY29DEC26FUT | ₹25,829.00 | ₹25,735.00 | ₹25,701.95 | ₹999.20 | **+₹5,110.80** | Reversal Signal |
+| 2026-12-17 14:15:00 | 2026-12-18 09:20:00 | LONG | NIFTY29DEC26FUT | ₹25,735.00 | ₹25,648.10 | ₹25,567.79 | ₹993.04 | **-₹6,641.54** | ATR spot SL |
 
 ---
 

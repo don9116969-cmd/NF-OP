@@ -18,7 +18,7 @@
       "exch_seg": "NFO",
       "lotsize": "65"
     },
-    "high_p": 145.22,
+    "high_p": 149.3,
     "low_p": 145.22,
     "data_feed": "Real Option Tick",
     "paper_only": true,
@@ -31,55 +31,5 @@
       }
     },
     "strategy_name": "Strategy 2: Nifty 1M Pullback Scalper"
-  },
-  "f1": {
-    "hybrid_165": true,
-    "direction": "LONG",
-    "opt_type": "LONG",
-    "instrument_type": "FUTURES",
-    "signal_time": "2026-12-17T14:15:00",
-    "signal_15m_bar": "2026-12-17T14:00:00",
-    "entry_time": "2026-12-17T14:15:00",
-    "entry_date": "2026-12-17",
-    "entry_p": 25735.0,
-    "spot_entry": 25659.2,
-    "sl_p": 25567.78896666026,
-    "init_risk": 90.51103333973998,
-    "stop_stage": "ATR",
-    "peak_pts": 20.45,
-    "be_armed": false,
-    "be_trigger_p": 25840.222066679482,
-    "atr_entry": 45.25551666986999,
-    "rsi_entry": 54.11081982971598,
-    "sma_fast": 25628.81,
-    "sma_slow": 25620.34833333333,
-    "high_p": 25735.0,
-    "low_p": 25735.0,
-    "target_p": 0.0,
-    "lots": 1,
-    "lot_size": 65,
-    "cost": 165000.0,
-    "pool_equity": 355417.57,
-    "contract": {
-      "token": "58875",
-      "symbol": "NIFTY29DEC26FUT",
-      "expiry": "29DEC2026",
-      "expiry_date": "2026-12-29",
-      "exch_seg": "NFO",
-      "lotsize": "65"
-    },
-    "symbol": "NIFTY29DEC26FUT",
-    "strike": "NIFTY29DEC26FUT",
-    "overnight": true,
-    "data_feed": "Angel One NIFTY spot / futures (165)",
-    "entry_alert_accepted": true,
-    "entry_depth": {
-      "observed_at": "2026-12-17T14:18:18.498383",
-      "side": "ask",
-      "quotes": {
-        "58875": 25727.0
-      }
-    },
-    "strategy_name": "Futures F1: Nifty 15M SMA 10/30 Trend"
   }
 }
