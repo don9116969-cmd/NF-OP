@@ -17,7 +17,7 @@ The system operates across **two isolated capital pools**:
        ┌───────┴───┐   ┌───────┴───┐                                        ▼
        │ STRATEGY 1│   │ STRATEGY 2│                                ┌───────────────┐
        │BankNifty15│   │ Nifty 1M  │                                │  FUTURES F1   │
-       │ Breakout  │   │  Scalper  │                                │ Nifty 15M SMA │
+       │ Breakout  │   │  Cond60   │                                │ Nifty 15M SMA │
        └─────┬─────┘   │(PaperOnly)│                                │ 10/30 + ATR   │
              │         └─────┬─────┘                                └───────┬───────┘
        OTM Call/Put          │                                              │
@@ -31,10 +31,13 @@ The system operates across **two isolated capital pools**:
 * **Filter Rules**: +40-pt breakout buffer + 20-EMA confirmation; Dynamic 100-pt+ OTM strike $\le$ ₹9,500.
 * **Risk Management**: Stop Loss **-25.0%**, Profit Target **+80.0%**, +50% → +10% floor lock, Cutoff `13:00` IST.
 
-### 2. Strategy 2: Nifty 1M Pullback Option Scalper *(Paper Trade Only · Options Pool; formerly Strategy 3 / 4)*
-* **Underlying**: Nifty 50 Index Options (1-Minute Candles)
-* **Morning Bias**: `09:20–09:30` IST via VWAP + EMA 9/21 alignment; pullback entry on EMA 21.
-* **Risk Management**: Profit Target **+10.0%**, Stop Loss **-11.5%**, Single-Loss Kill Switch, max 4 wins/day.
+### 2. Strategy 2 — NIFTY 30m Cond60 (paper only)
+
+- Use completed clock-aligned NIFTY spot bars starting with 09:15–09:29 IST. SMA 10/30 up-cross requires Wilder RSI14 > 50 and close > EMA50. Down-cross requires RSI14 < 40.
+- Buy at most one lot per day through 14:00. Select the second listed expiry (5–21 calendar days) and nearest eligible ATM strike using the signal minute. Minimum premium ₹20, maximum debit ₹6,500. Skip missing or unaffordable next opens. Paper prices include 0.5% adverse slippage per side.
+- Hold overnight including weekends. Initial stop −30%. Lock +5%, +15%, +22% at +25%, +32%, +40%. Trail 60%, 75%, 85% of peak profit from +45%, +100%, +250%. A stop through a gap fills at the worse open.
+- After 60 observed bars, cut a loss of at least 20% if peak gain stayed below 8%. At 120/180 bars with peak below 5%, exit at a slipped return ≤ −8%/0%. These decisions and opposite signals exit on the next traded open. Expiry liquidation starts at the 15:15 bar.
+- Once monthly closed net reaches ₹4,000 the next nonpositive close blocks entries for that month. Entry limits use the original signal date. Stops and pending orders persist in active_positions.json. A second scheduled run after 15:30 reconciles remaining S2 bars. Locally use `python live_paper_trader.py --strategy s2 --settle-s2` after market close. EOD summaries are journal-based and do not invent missed overnight trades.
 
 ### F1. Futures F1: Nifty 15M SMA 10/30 Trend *(Dedicated ₹3,50,000 Pool · Overnight ON)*
 * **Contract**: Active front-month `NFO FUTIDX NIFTY` (auto-resolved from Angel One Scrip Master + auto-rollover on expiry day).
@@ -162,7 +165,7 @@ NF-OP/
 │   │   ├── notifier.py           # Telegram notification formatters and deduplication
 │   │   └── telegram_interactive_bot.py # Interactive /status, /today, /pnl listener
 │   ├── strategies/
-│   │   ├── nifty_1m_scalper.py   # Strategy 2: Nifty 1M Pullback Scalper (Paper Only)
+│   │   ├── nifty_cond60.py       # Strategy 2: NIFTY 30m Cond60 (Paper Only)
 │   │   └── nifty_futures_trend.py # Futures F1: Nifty 15M SMA 10/30 Trend engine
 │   └── utils/
 │       ├── git_sync.py           # Git synchronization and commit utility

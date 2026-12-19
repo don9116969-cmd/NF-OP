@@ -3,7 +3,7 @@ Live Market Paper Trading Bot for BankNIFTY & Nifty Options + Nifty Futures Tren
 Portfolio Architecture:
 Options Core (INR 38,000 Pool, INR 9,500 Cap/Trade):
 1. Strategy 1: BankNIFTY 15M Directional Breakout (Trend-Aligned 100-pt OTM, SL -25%, TP +80%)
-2. Strategy 2: Nifty 1M Pullback Option Scalper (Paper Only - Target +10%, SL -11.5%, 1-Loss Kill Switch)
+2. Strategy 2: NIFTY 30m SMA 10/30 Cond60 (overnight paper only)
 
 Futures Core (Dedicated INR 3,50,000 Pool · Overnight Persistent):
 F1. Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI >50/<40, +1.5R BE Lock, Opposite-Cross Reversal)
@@ -31,7 +31,8 @@ except ImportError:
 
 from src.features.greeks import black_scholes_price, compute_calendar_dte
 from config import config, option_charges, futures_charges
-from src.strategies.nifty_1m_scalper import evaluate_strategy_2
+from src.strategies import nifty_cond60 as s2
+from src.strategies.nifty_cond60 import evaluate_strategy_2
 from src.strategies.nifty_futures_trend import _build_closed_trade_record
 from src.strategies.f1_hybrid import step_hybrid_f1
 from src.utils.journal_manager import futures_paper_equity
@@ -305,7 +306,7 @@ class LivePaperTrader:
         ask = (pos.get("entry_depth") or {}).get("quotes", {}).get(token)
         bid = tr_log["exit_depth"]["quotes"].get(token)
         if ask and bid and pos.get("entry_alert_accepted") and tr_log.get("exit_alert_accepted"):
-            qty = self.bn_lot_size if s_key == "s1" else self.lot_size
+            qty = self.bn_lot_size if s_key == "s1" else pos.get("qty", self.lot_size)
             buy_value, sell_value = float(ask) * qty, float(bid) * qty
             tr_log["quoted_net_pnl"] = round(sell_value - buy_value
                                              - option_charges(buy_value, sell_value, tr_log["date"]), 2)
@@ -381,7 +382,7 @@ class LivePaperTrader:
             print(f"[WARN] Non-blocking git push deferred: {e}")
 
     def load_active_positions(self, today_date):
-        """Loads today's open Option positions plus any overnight persistent Futures F1 position."""
+        """Restore intraday S1 and persistent overnight S2 and F1 positions."""
         pos_file = "data/active_positions.json"
         if os.path.exists(pos_file):
             try:
@@ -394,7 +395,7 @@ class LivePaperTrader:
                         if "entry_time" in p and hasattr(p["entry_time"], "tzinfo") and p["entry_time"].tzinfo is not None:
                             p["entry_time"] = p["entry_time"].replace(tzinfo=None)
                         is_fut = (s_key == "f1") or (p.get("instrument_type") == "FUTURES")
-                        if is_fut or (p.get("entry_time") and p["entry_time"].date() == today_date):
+                        if is_fut or p.get("version") == s2.VERSION or (p.get("entry_time") and p["entry_time"].date() == today_date):
                             self.active_positions[s_key] = p
                             tag = "OVERNIGHT Futures" if is_fut else "in-flight"
                             print(f"[RECOVERY] Restored {tag} position for {s_key} entered at {p.get('entry_time')}")
@@ -435,10 +436,10 @@ class LivePaperTrader:
                         elif "strategy 1" in s_name_l and "nifty 15m" not in s_name_l:
                             strategy_key = "s1"
 
-                        if strategy_key:
+                        if strategy_key and s_name != s2.NAME:
                             exited = pd.to_datetime(f"{today_date} {row.get('exit_time', '')}", errors="coerce")
                             if not pd.isna(exited):
-                                minutes = {"s1": 30, "s2": config.S2_COOLDOWN_MINS}[strategy_key]
+                                minutes = {"s1": 30, "s2": 0}[strategy_key]
                                 until = exited.to_pydatetime() + timedelta(minutes=minutes)
                                 self.cooldown_until[strategy_key] = max(until, self.cooldown_until[strategy_key] or until)
                             self.daily_trade_count[strategy_key] += 1
@@ -1035,7 +1036,7 @@ class LivePaperTrader:
         """Continuously monitors Options S1-S2 + NIFTY Futures F1 during market hours."""
         print("\n" + "=" * 85)
         print("   MULTI-INDEX OPTIONS + FUTURES LIVE TRADING ENGINE ACTIVE")
-        print("   Options: S1 (BankNifty 15M), S2 (Nifty 1M Scalper · Paper Only)")
+        print("   Options: S1 (BankNifty 15M), S2 (NIFTY 30m Cond60 · Paper Only)")
         print("   Futures: F1 (Nifty 15M SMA 10/30 Trend · Overnight ON · ₹3,50,000 Pool)")
         print("=" * 85)
 
@@ -1062,11 +1063,11 @@ class LivePaperTrader:
             f"📅 *Date:* {ist_now.strftime('%A, %d-%b-%Y')}\n\n"
             f"📊 *Options Core (₹{config.INITIAL_CAPITAL:,.0f} Pool · 2 Slots <= ₹{config.MAX_CAPITAL_PER_TRADE:,.0f}):*\n"
             f"• Strategy 1: BankNIFTY 15M Breakout (Dynamic Strike, SL -{int(config.S1_SL_PCT*100)}%, TP +{int(config.S1_TARGET_PCT*100)}%, Cutoff {config.S1_ENTRY_CUTOFF})\n"
-            f"• Strategy 2: Nifty 1M Pullback Scalper *(Paper Trade Only, SL -{config.S2_SL_PCT*100:.1f}%, TP +{int(config.S2_TARGET_PCT*100)}%, 1-Loss Stop)*\n\n"
+            f"• Strategy 2: NIFTY 30m SMA 10/30 Cond60 *(Paper Trade Only, SL -{config.S2_SL_PCT*100:.1f}%, progressive trail, overnight, M-1L ₹4k)*\n\n"
             f"⚡ *Futures Trend F1 (Dedicated ₹{config.FUTURES_INITIAL_CAPITAL:,.0f} Pool · Overnight ON):*\n"
             f"• 15m NIFTY FUT `SMA 10/30` | `2.0x ATR SL` | `RSI >50/<40` | `+1.5R BE Lock (+15 pts)`\n"
             f"{f1_wake_line}\n"
-            f"🔔 Instant alerts fire on every entry & exit!\n"
+            f"🔔 S2 paper alerts use minute bars. Late exits reconcile after close.\n"
             f"💡 Commands: /status, /today, /pnl, /summary, /journal",
             alert_key=f"WAKEUP:{today_date}",
             force=False
@@ -1161,11 +1162,11 @@ class LivePaperTrader:
             time.sleep(max(2.0, min(65.0, sleep_secs)))
 
         # Market Close Procedure at 15:05 IST
-        print("[MARKET CLOSE] Squareoff time reached (15:05 IST). Closing Options & auditing EOD...")
+        print("[MARKET CLOSE] Squareoff time reached (15:05 IST). Closing intraday S1 and auditing EOD...")
         self.run_eod_accounting()
 
     def run_eod_accounting(self):
-        """Runs end-of-day audit: closes intraday Options (S1-S2), updates Futures (without EOD force-close), and notifies Telegram."""
+        """Runs end-of-day audit: closes intraday S1, updates Futures (without EOD force-close), and notifies Telegram."""
         df_fut = pd.DataFrame()
         fut_contract = None
         if self.smart_api:
@@ -1188,7 +1189,7 @@ class LivePaperTrader:
         spot = self.get_nifty_spot_price()
         bn_spot = self.get_banknifty_spot_price()
 
-        # Close ONLY intraday Options positions (S1, S2); never force-close Overnight Futures F1
+        # Reconcile S2 and F1 without forcing overnight exits.
         close_time = get_ist_now()
         for key, process, candles, underlying in (
             ("s1", self.process_live_strategy_1, df_bn, bn_spot),
@@ -1232,7 +1233,7 @@ class LivePaperTrader:
 
         today_strat_text = today_j["strategy"].astype(str).str.lower() if not today_j.empty and "strategy" in today_j.columns else pd.Series(dtype=str)
         has_s1_today = bool(today_strat_text.str.contains("banknifty 15m", na=False).any()) if not today_strat_text.empty else False
-        has_s2_today = bool(today_strat_text.str.contains("pullback scalper", na=False).any()) if not today_strat_text.empty else False
+        has_s2_today = bool(today_strat_text.str.contains("cond60", na=False).any()) if not today_strat_text.empty else False
 
         # Per-strategy EOD reconciliation: catch any active strategy missed live even if sibling strategies traded
         missing_evals = []
@@ -1246,7 +1247,7 @@ class LivePaperTrader:
             df_all["timestamp"] = pd.to_datetime(df_all["timestamp"]).dt.tz_localize(None)
             if config.S2_ENABLED and self.target_strategy in ["all", "options", "s2", "scalper"] and not has_s2_today:
                 s2_res = evaluate_strategy_2(df_all, today, api=self.smart_api)
-                missing_evals.append(("Strategy 2: Nifty 1M Pullback Scalper", s2_res))
+                missing_evals.append(("Strategy 2: NIFTY 30m SMA 10/30 Cond60", s2_res))
 
         reconciled_any = False
         for s_name, s_res in missing_evals:
@@ -1377,250 +1378,72 @@ class LivePaperTrader:
 
         print(f"\n[EVALUATION RESULTS FOR {last_date}]")
         print(f"Strategy 1 (BankNIFTY 15M Directional Breakout)       : {s1.get('status')} | Trade: {s1.get('trade_occurred')}")
-        print(f"Strategy 2 (Nifty 1M Pullback Scalper - Paper Only)   : {s2.get('status')} | Trade: {s2.get('trade_occurred')}")
+        print(f"Strategy 2 (NIFTY 30m Cond60 - Paper Only)   : {s2.get('status')} | Trade: {s2.get('trade_occurred')}")
 
 
-    def process_live_strategy_2(self, df_all: pd.DataFrame, today_date, ist_now, spot: float):
-        """
-        Real-time live position tracking and entry engine for Strategy 2 (Paper Trade Only):
-        Nifty 1M Pullback Option Scalper (formerly Strategy 3 / 4).
-        - Morning Bias at 09:20-09:30 AM (VWAP + EMA 9/21 alignment)
-        - Entry on EMA 21 Pullback bounce with confirmation
-        - Target: +10.0%, SL: -11.5%
-        - Single-Loss Kill Switch: exactly 1 loss stops S2 for the day
-        - Max 4 wins per day, 10-minute cooldown
-        """
+    def process_live_strategy_2(self, df_all, today_date, ist_now, spot):
+        """S2 uses traded minute candles only. Polls may arrive after the paper fill."""
+        now = pd.Timestamp(ist_now).tz_localize(None)
         pos = self.active_positions.get("s2")
-
-        if pos is not None:
-            c_opt = pos.get("contract")
-            cur_p = pos["entry_p"]
-            high_p = pos.get("high_p", cur_p)
-            low_p = pos.get("low_p", cur_p)
-
-            # Check instant live LTP from Angel One SmartAPI
-            live_p_found = False
-            if self.smart_api and c_opt and c_opt.get("token"):
-                try:
-                    ltp_res = self.smart_api.ltpData(c_opt.get("exch_seg", "NFO"), c_opt["symbol"], str(c_opt["token"]))
-                    if ltp_res and ltp_res.get("status") and ltp_res.get("data") and float(ltp_res["data"].get("ltp", 0)) > 0:
-                        cur_p = round(float(ltp_res["data"]["ltp"]), 2)
-                        high_p = max(high_p, cur_p)
-                        low_p = min(low_p, cur_p)
-                        pos["high_p"] = high_p
-                        pos["low_p"] = low_p
-                        live_p_found = True
-                except Exception:
-                    pass
-
-            exit_triggered = False
-            exit_p = cur_p
-            exit_reason = ""
-
-            # Check candle sequence first (strict conservative risk-first order)
-            if self.smart_api and c_opt:
-                df_opt = fetch_real_option_candles(self.smart_api, c_opt, pos["entry_time"], ist_now)
-                if not df_opt.empty:
-                    df_opt = df_opt[(df_opt.index > pos["entry_time"]) & (df_opt.index < pd.Timestamp(ist_now).floor("min"))]
-                    for _, c_row in df_opt.iterrows():
-                        if float(c_row["low"]) <= pos["sl_p"]:
-                            exit_triggered = True
-                            exit_p = round(pos["sl_p"] * (1.0 - config.SLIPPAGE_PCT), 2)
-                            exit_reason = f"SL Hit (-{config.S2_SL_PCT * 100:.1f}%)"
-                            break
-                        elif float(c_row["high"]) >= pos["target_p"]:
-                            exit_triggered = True
-                            exit_p = round(pos["target_p"] * (1.0 - config.SLIPPAGE_PCT), 2)
-                            exit_reason = f"Target Hit (+{int(config.S2_TARGET_PCT * 100)}%)"
-                            break
-                    if not exit_triggered and not live_p_found and not df_opt.empty:
-                        cur_p = float(df_opt.iloc[-1]["close"])
-                        live_p_found = True
-
-            # If no candle triggered, check latest real-time tick (LTP) or BSM fallback
-            if not exit_triggered:
-                if not live_p_found:
-                    t_exp_years = max(1e-4, compute_calendar_dte(ist_now) / 365.0)
-                    cur_p = black_scholes_price(spot, pos["strike"], t_exp_years, config.RISK_FREE_RATE, 0.14, pos["opt_type"])
-
-                if cur_p <= pos["sl_p"]:
-                    exit_triggered = True
-                    exit_p = round(pos["sl_p"] * (1.0 - config.SLIPPAGE_PCT), 2)
-                    exit_reason = f"SL Hit (-{config.S2_SL_PCT * 100:.1f}%)"
-                elif cur_p >= pos["target_p"]:
-                    exit_triggered = True
-                    exit_p = round(pos["target_p"] * (1.0 - config.SLIPPAGE_PCT), 2)
-                    exit_reason = f"Target Hit (+{int(config.S2_TARGET_PCT * 100)}%)"
-                elif ist_now.time() >= dtime(15, 5):
-                    exit_triggered = True
-                    exit_p = round(cur_p * (1.0 - config.SLIPPAGE_PCT), 2)
-                    exit_reason = "EOD Squareoff (15:05)"
-
-            if exit_triggered:
-                gross = (exit_p - pos["entry_p"]) * self.lot_size
-                charges = option_charges(pos["entry_p"] * self.lot_size, exit_p * self.lot_size, today_date)
-                net = round(gross - charges, 2)
-
-                tr_log = {
-                    "date": str(today_date),
-                    "strategy": "Strategy 2: Nifty 1M Pullback Scalper",
-                    "leg": pos["opt_type"],
-                    "strike": pos["symbol"],
-                    "entry_time": pos["entry_time"].strftime("%H:%M:%S") if hasattr(pos["entry_time"], "strftime") else str(pos["entry_time"]),
-                    "exit_time": ist_now.strftime("%H:%M:%S"),
-                    "entry_p": pos["entry_p"],
-                    "exit_p": exit_p,
-                    "cost": pos["cost"],
-                    "capital_used": pos["cost"],
-                    "gross_pnl": round(gross, 2),
-                    "charges": charges,
-                    "net_pnl": net,
-                    "exit_reason": exit_reason,
-                    "data_feed": pos.get("data_feed", "Angel One Real Traded")
-                }
-
-                if net <= 0:
-                    self.daily_loss_count["s2"] += 1
-
-                try:
-                    tr_log["exit_alert_accepted"] = send_trade_exit_alert(
-                        strategy="Strategy 2: Nifty 1M Pullback Scalper",
-                        exit_reason=exit_reason,
-                        gross_pnl=round(gross, 2),
-                        charges=charges,
-                        net_pnl=net,
-                        details=f"{pos['symbol']} (Paper Only) | Entry: ₹{pos['entry_p']:.2f} -> Exit: ₹{exit_p:.2f}",
-                        time_str=ist_now.strftime("%H:%M:%S"),
-                        date_str=str(today_date),
-                        entry_time=str(tr_log["entry_time"]),
-                        strike=str(pos["symbol"])
-                    )
-                except Exception as e:
-                    print(f"[WARN] Failed to send S2 exit alert: {e}")
-
-                self.on_trade_exit("s2", "Strategy 2: Nifty 1M Pullback Scalper", tr_log)
-                self.cooldown_until["s2"] = ist_now + timedelta(minutes=config.S2_COOLDOWN_MINS)
+        if not pos and (not config.S2_ENABLED or now.time() > dtime(14, 2)):
+            return
+        events = s2.signals(df_all, now)
+        if pos:
+            if pos.get("version") != s2.VERSION:
+                raise RuntimeError("Unrecognized S2 position. Reconcile it before starting Cond60.")
+            start = pd.Timestamp(pos["last_bar"]) + s2.MIN
+            bars = s2.quotes(self.smart_api, pos["contract"], start, now)
+            trade = s2.advance(pos, bars, events, now)
+            if not trade:
+                self.save_active_positions()
                 return
-
-        else:
-            if not config.S2_ENABLED:
-                return
-            if config.S2_SKIP_TUESDAY and today_date.weekday() == 1:
-                return
-            if self.daily_loss_count.get("s2", 0) >= config.S2_MAX_LOSSES:
-                return
-            if self.daily_trade_count.get("s2", 0) >= config.S2_MAX_WINS:
-                return
-            if self.cooldown_until.get("s2") and ist_now < self.cooldown_until["s2"]:
-                return
-            if self._active_option_count() >= config.MAX_CONCURRENT_POSITIONS:
-                return
-
-            s2_start_h, s2_start_m = map(int, config.S2_START_TIME.split(":"))
-            s2_cut_h, s2_cut_m = map(int, config.S2_ENTRY_CUTOFF.split(":"))
-
-            if ist_now.time() < dtime(s2_start_h, s2_start_m) or ist_now.time() > dtime(s2_cut_h, s2_cut_m):
-                return
-            if df_all.empty:
-                return
-
-            from src.strategies.nifty_1m_scalper import compute_indicators, determine_morning_bias, check_pullback_trigger
-
-            # Warm up indicators across continuous recent candles (last 1500 1-min bars)
-            warmup_bars = df_all.tail(1500).copy()
-            df_ind = compute_indicators(warmup_bars)
-            day_bars = df_ind[df_ind["timestamp"].dt.date == today_date].copy().sort_values("timestamp").reset_index(drop=True)
-            if len(day_bars) < 5:
-                return
-
-            curr_row = day_bars.iloc[-1]
-            prev_row = day_bars.iloc[-2] if len(day_bars) >= 2 else curr_row
-
-            bias = determine_morning_bias(day_bars)
-            if bias == 0:
-                return
-
-            if not check_pullback_trigger(curr_row, prev_row, bias):
-                return
-
-            opt_type = "CE" if bias == 1 else "PE"
-            entry_spot = float(curr_row["close"])
-            candle_ts = pd.to_datetime(curr_row["timestamp"]).to_pydatetime()
-
-            # Allow 3 minutes grace so minor poll drift never drops a valid pullback bounce
-            if ist_now - candle_ts > timedelta(minutes=3):
-                return
-            strike, df_opt, sym, feed_label, opt_entry_p, opt_cost = select_dynamic_affordable_strike(
-                self.smart_api, today_date, entry_spot, opt_type, "NIFTY", day_bars, entry_ts=candle_ts, max_budget=config.S2_MAX_BUDGET
-            )
-
-            if df_opt.empty:
-                return
-
-            chosen_c_opt = get_active_option_contract(today_date, strike, opt_type, underlying="NIFTY") if self.smart_api else None
-            entry_p = opt_entry_p if opt_entry_p > 0 else round(float(df_opt.iloc[-1]["close"]) * (1.0 + config.SLIPPAGE_PCT), 2)
-            cost = opt_cost if opt_cost > 0 else round(entry_p * self.lot_size, 2)
-
-            if cost > config.S2_MAX_BUDGET:
-                return
-
-            total_deployed = self._deployed_option_capital()
-            if (total_deployed + cost) > config.INITIAL_CAPITAL:
-                return
-
-            target_p = round(entry_p * (1.0 + config.S2_TARGET_PCT), 2)
-            sl_p = round(entry_p * (1.0 - config.S2_SL_PCT), 2)
-
-            sym_str = chosen_c_opt["symbol"] if chosen_c_opt else (sym if sym else f"NIFTY{strike}{opt_type}")
-
-            decision_time = get_ist_now()
-            pos_data = {
-                "signal_time": candle_ts.isoformat(),
-                "entry_time": decision_time,
-                "spot_entry": entry_spot,
-                "strike": strike,
-                "opt_type": opt_type,
-                "symbol": sym_str,
-                "entry_p": entry_p,
-                "cost": cost,
-                "target_p": target_p,
-                "sl_p": sl_p,
-                "contract": chosen_c_opt,
-                "high_p": entry_p,
-                "low_p": entry_p,
-                "data_feed": feed_label,
-                "paper_only": True,
-            }
-
-            print(f"[S2 PAPER ENTRY] Pullback bounce triggered at {candle_ts.strftime('%H:%M:%S')}! BUY {sym_str} @ Rs {entry_p:.2f}")
-
             try:
-                pos_data["entry_alert_accepted"] = send_trade_entry_alert(
-                    strategy="Strategy 2: Nifty 1M Pullback Scalper",
-                    spot=entry_spot,
-                    opt_type=opt_type,
-                    strike=str(sym_str),
-                    entry_p=entry_p,
-                    ce_str=sym_str if opt_type == "CE" else "",
-                    pe_str=sym_str if opt_type == "PE" else "",
-                    ce_p=entry_p if opt_type == "CE" else 0.0,
-                    pe_p=entry_p if opt_type == "PE" else 0.0,
-                    tot_cost=cost,
-                    win_target_pct=config.S2_TARGET_PCT,
-                    lose_stop_pct=config.S2_SL_PCT,
-                    max_hold_mins=25,
-                    time_str=decision_time.strftime("%H:%M:%S"),
-                    qty=self.lot_size,
-                    date_str=str(today_date)
-                )
-            except Exception as e:
-                print(f"[WARN] Failed to send S2 entry alert: {e}")
+                trade["exit_alert_accepted"] = send_trade_exit_alert(
+                    strategy=s2.NAME, exit_reason=trade["exit_reason"], gross_pnl=trade["gross_pnl"],
+                    charges=trade["charges"], net_pnl=trade["net_pnl"], strike=trade["strike"],
+                    time_str=trade["exit_time"], date_str=trade["date"], entry_time=trade["entry_time"],
+                    details=f"{pos['symbol']} (paper) | {pos['entry_time']:%Y-%m-%d %H:%M} "
+                            f"₹{pos['entry_p']:.2f} → ₹{trade['exit_p']:.2f}")
+            except Exception as exc:
+                print(f"[S2] Exit alert unavailable: {exc}")
+            self.on_trade_exit("s2", s2.NAME, trade)
+            if trade["date"] == str(today_date) and pos["entry_time"].date() == today_date:
+                return
+        if not config.S2_ENABLED or not events or now.date() != today_date:
+            return
+        ts = max(events)
+        fill = ts + s2.MIN
+        if fill.date() != today_date or fill.time() > dtime.fromisoformat(config.S2_ENTRY_CUTOFF):
+            return
+        if not fill <= now < fill + 2*s2.MIN:
+            return
+        if pos and fill <= pd.Timestamp(trade["date"] + " " + trade["exit_time"]):
+            return
+        if any(s2.limits(today_date)) or self._active_option_count() >= config.MAX_CONCURRENT_POSITIONS:
+            return
+        side, price = events[ts]
+        new = s2.enter(self.smart_api, ts, side, price, self.capital-self._deployed_option_capital())
+        if not new:
+            return
+        try:
+            new["entry_alert_accepted"] = send_trade_entry_alert(
+                strategy=s2.NAME, spot=price, strike=new["symbol"], opt_type=side, entry_p=new["entry_p"],
+                qty=new["qty"], tot_cost=new["cost"], lose_stop_pct=config.S2_SL_PCT,
+                time_str=fill.strftime("%H:%M:%S"), date_str=str(today_date))
+        except Exception as exc:
+            print(f"[S2] Entry alert unavailable: {exc}")
+        self.on_trade_entry("s2", s2.NAME, new)
 
-            self.on_trade_entry("s2", "Strategy 2: Nifty 1M Pullback Scalper", pos_data)
+    def settle_s2(self):
+        """Process the remaining session after the main runner's 15:05 deadline."""
+        now = get_ist_now()
+        self.init_today_state(now.date())
+        if self.active_positions.get("s2"):
+            frame = sync_and_update_candles(self.smart_api, CANDLE_FILE, "99926000", refresh_overlap=True)
+            self.process_live_strategy_2(frame, now.date(), now, None)
+            self.save_active_positions()
+            refresh_markdown_journal()
 
-    # Backwards-compatible method aliases
-    process_live_strategy_3 = process_live_strategy_2
-    process_live_strategy_4 = process_live_strategy_2
 
     def run(self):
         """Master execution entry point."""
@@ -1693,12 +1516,18 @@ if __name__ == "__main__":
         help="Strategy to trade (default: all)",
     )
     parser.add_argument("--replay", action="store_true", help="Run offline replay on latest recorded day instead of live loop")
+    parser.add_argument("--settle-s2", action="store_true", help="Finish open S2 paper bars after the close")
     args = parser.parse_args()
 
     trader = LivePaperTrader(target_strategy=args.strategy)
     if args.replay:
         trader.replay_mode = True
-    trader.run()
+    if args.settle_s2:
+        if not trader.connect_angel_one():
+            raise RuntimeError("Cannot refresh S2 market data")
+        trader.settle_s2()
+    else:
+        trader.run()
 
 
 # Backwards-compatible class aliases

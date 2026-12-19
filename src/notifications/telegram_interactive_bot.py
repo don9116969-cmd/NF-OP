@@ -164,9 +164,9 @@ def format_live_status_card(api=None) -> tuple[str, dict]:
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"Active Strategies Monitored:\n"
             f"• Strategy 1: BankNIFTY 15M Directional Breakout (OTM, SL -{int(config.S1_SL_PCT*100)}%, TP +{int(config.S1_TARGET_PCT*100)}%)\n"
-            f"• Strategy 2: Nifty 1M Pullback Scalper (Paper Only, SL -{config.S2_SL_PCT*100:.1f}%, TP +{int(config.S2_TARGET_PCT*100)}%)\n"
+            "• S2: NIFTY 30m SMA 10/30 Cond60 (paper, −30% SL, progressive trail, overnight, M-1L ₹4k)\n"
             f"• Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI >50/<40, spot 2R +15, 165 +50, 350 trail 60%, Overnight ON)\n\n"
-            f"🔔 *Instant alert will fire the exact second a trade enters!*"
+            f"🔔 *S2 paper alerts use minute bars. Late exits reconcile after close.*"
         )
         return msg, inline_kb
 
@@ -242,7 +242,7 @@ def format_live_status_card(api=None) -> tuple[str, dict]:
 
         is_banknifty = "bank" in s_name.lower() or s_key == "s1"
         underlying = "BANKNIFTY" if is_banknifty else "NIFTY"
-        lot_size = config.BANKNIFTY_LOT_SIZE if is_banknifty else config.LOT_SIZE
+        lot_size = config.BANKNIFTY_LOT_SIZE if is_banknifty else int(pos.get("qty", config.LOT_SIZE))
         spot_entry = float(pos.get("spot_entry", 0.0))
         cur_spot = get_latest_spot_price(underlying)
         if spot_entry == 0.0:
@@ -252,7 +252,7 @@ def format_live_status_card(api=None) -> tuple[str, dict]:
         sym_str = pos.get("strike") or pos.get("symbol") or ""
         p_val = float(pos.get("entry_p", 0.0))
         leg_type = str(pos.get("opt_type", "CE")).upper()
-        default_tp = 1.0 + config.S1_TARGET_PCT if is_banknifty else 1.0 + config.S2_TARGET_PCT
+        default_tp = 1.0 + config.S1_TARGET_PCT if is_banknifty else 1.0
         default_sl = 1.0 - config.S1_SL_PCT if is_banknifty else 1.0 - config.S2_SL_PCT
         tgt_p = float(pos.get("target_p", p_val * default_tp))
         sl_p = float(pos.get("sl_p", pos.get("stop_p", p_val * default_sl)))
@@ -267,6 +267,11 @@ def format_live_status_card(api=None) -> tuple[str, dict]:
             except Exception:
                 pass
 
+        if cur_p is None and s_key == "s2":
+            msg += (f"📊 `{s_name}` · PAPER · `{sym_str}`\n"
+                    f"Entry ₹{p_val:.2f} · SL ₹{sl_p:.2f} · live premium unavailable\n"
+                    f"Expiry {c_opt.get('expiry', '') if c_opt else ''} · {pos.get('bars', 0)} bars held\n")
+            continue
         if cur_p is None:
             mult = 0.55 if leg_type == "CE" else -0.55
             cur_p = max(0.5, round(p_val + (spot_diff * mult), 2))
@@ -278,15 +283,18 @@ def format_live_status_card(api=None) -> tuple[str, dict]:
         pct_str = f"+{unrealized_pct:.1f}%" if unrealized_pct >= 0 else f"{unrealized_pct:.1f}%"
         paper_badge = " *(Paper Only)*" if (s_key == "s2" or "pullback" in s_name.lower() or "scalp" in s_name.lower()) else ""
 
+        target = (f"Progressive trail · peak {pos.get('peak', 0):.1%} · {pos.get('bars', 0)} bars"
+                  if pos.get("version") else f"₹{tgt_p:.2f}")
+        cap = config.S2_MAX_BUDGET if s_key == "s2" else config.MAX_CAPITAL_PER_TRADE
         msg += (
             f"📊 *Strategy:* `{s_name}`{paper_badge}\n"
             f"🎯 *Contract:* `{sym_str}`\n"
             f"⏰ *Entry Time:* `{entry_t_str}` ({elapsed_str} in-flight)\n"
             f"📍 *Spot:* Entry `{spot_entry:.2f}` → Live `{cur_spot:.2f}` ({spot_diff:+.2f} pts)\n"
-            f"💰 *Capital Used:* *₹{cost:,.2f}* (1 Lot | Cap: ₹{config.MAX_CAPITAL_PER_TRADE:,.0f})\n"
+            f"💰 *Capital Used:* *₹{cost:,.2f}* (1 Lot | Cap: ₹{cap:,.0f})\n"
             f"💵 *Premium:* Entry ₹{p_val:.2f} → Cur ₹{cur_p:.2f}\n"
             f"{p_emoji} *LIVE UNREALIZED PnL:* *{pnl_str}* ({pct_str})\n"
-            f"🎯 *Target:* ₹{tgt_p:.2f} | 🛑 *SL:* ₹{sl_p:.2f}\n"
+            f"🎯 *Target:* {target} | 🛑 *SL:* ₹{sl_p:.2f}\n"
             f"📡 *Feed:* `{pos.get('data_feed', 'Angel One Real Traded')}`\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
         )

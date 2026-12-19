@@ -48,6 +48,8 @@ def normalize_date_str(d) -> str:
 def normalize_strategy_code(strategy: str) -> str:
     """Normalizes any strategy name variant to a short canonical code (S1..S2, F1, plus archived codes)."""
     s = str(strategy).lower()
+    if "cond60" in s:
+        return "S2"
     if "futures" in s or "f1" in s or "sma 10/30" in s:
         return "F1"
     if "das" in s or "strangle" in s:
@@ -329,7 +331,7 @@ def send_trade_entry_alert(
             f"⏰ *Time:* {time_str} | Spot: `{spot:.2f}`\n"
             f"📊 *Strategy:* `{strategy}`\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"{emoji} *{leg_type} Option Leg:* BUY 1 Lot ({qty} Qty){' (Paper Only)' if 'Pullback' in strategy else ''}\n"
+            f"{emoji} *{leg_type} Option Leg:* BUY 1 Lot ({qty} Qty){' (Paper Only)' if s_code == 'S2' else ''}\n"
             f"   • `{sym_val}` @ *₹{p_val:.2f}*\n"
             f"   • Profit Target (+{win_target_pct*100:.0f}%): *₹{tgt_val:.2f}*\n"
             f"   • Stop Loss (-{lose_stop_pct*100:.1f}%): *₹{sl_val:.2f}*\n"
@@ -337,6 +339,15 @@ def send_trade_entry_alert(
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"💰 *Capital Used:* *₹{cost_val:,.2f}* (<= ₹{config.MAX_CAPITAL_PER_TRADE:,.0f} budget)\n"
         )
+        if "Cond60" in strategy:
+            msg = (
+                f"🟢 *S2 PAPER ENTRY* · {time_str} IST\n"
+                f"`{strategy}`\n"
+                f"Buy {qty} × `{sym_val}` @ ₹{p_val:.2f} · ₹{cost_val:,.2f}\n"
+                f"Initial stop ₹{sl_val:.2f} (−30%) · overnight allowed\n"
+                "Lock +5/15/22% at +25/32/40%. Trail 60/75/85% from +45/100/250%.\n"
+                "Cond60 · monthly pause after ₹4,000 then a loss."
+            )
         contract_k = normalize_contract_key(strike=sym_val, opt_type=leg_type)
         if not alert_key:
             t_part = extract_time_hhmm(time_str)

@@ -89,9 +89,9 @@ class PaperRuntimeTests(unittest.TestCase):
         )
         self.assertFalse(_SmartApiLogFilter().filter(record))
 
-    def test_second_slot_paper_scalper_entry_alert_exit_and_journal(self):
+    def test_second_slot_cond60_entry_alert_exit_and_journal(self):
         from src.utils import journal_manager as journal
-        from src.strategies import nifty_1m_scalper as scalper
+
 
         self.trader.active_positions["s1"] = {"cost": 9500, "entry_time": self.now}
         # An active overnight Futures F1 position must NEVER exhaust Option slots/budget
@@ -109,8 +109,7 @@ class PaperRuntimeTests(unittest.TestCase):
             "high": 25002,
             "low": 24998,
         })
-        contract = {"token": "1", "symbol": "TESTCE"}
-        fills = pd.DataFrame({"close": [100]}, index=stamps[-1:])
+        contract = {"token": "1", "symbol": "TESTCE", "expiry": "2026-12-01", "lotsize": 65}
         self.trader.smart_api.getMarketData.return_value = {
             "data": {
                 "fetched": [
@@ -131,25 +130,22 @@ class PaperRuntimeTests(unittest.TestCase):
             self.enterContext(patch.object(journal, name, filename))
         self.enterContext(patch.object(live, "git_sync_push"))
         self.enterContext(patch.object(live, "get_ist_now", return_value=self.now))
-        self.enterContext(patch.object(scalper, "determine_morning_bias", return_value=1))
-        self.enterContext(patch.object(scalper, "check_pullback_trigger", return_value=True))
-        self.enterContext(patch.object(live, "get_active_option_contract", return_value=contract))
-        self.enterContext(
-            patch.object(
-                live,
-                "select_dynamic_affordable_strike",
-                return_value=(25000, fills, "TESTCE", "fixture", 100, 6500),
-            )
-        )
+        ts = pd.Timestamp(self.now)
+        fills = pd.DataFrame(dict(open=[99., 99.], high=[100., 101.], low=[97., 65.],
+                                  close=[99., 66.], volume=[130, 130]), index=[ts-live.s2.MIN, ts])
+        self.enterContext(patch.object(live.s2, "signals", return_value={ts-live.s2.MIN: ("CE", 25000.)}))
+        self.enterContext(patch.object(live.s2, "select", return_value=(contract, fills)))
+        self.enterContext(patch.object(live.s2, "quotes", return_value=fills))
         entry = self.enterContext(patch.object(live, "send_trade_entry_alert", return_value=True))
         self.trader.process_live_strategy_2(spot, self.now.date(), self.now, 25000)
         entry.assert_called_once()
-        self.assertEqual(self.trader._deployed_option_capital(), 16000)
-        self.enterContext(patch.object(live, "fetch_real_option_candles", return_value=pd.DataFrame()))
+        self.assertAlmostEqual(self.trader._deployed_option_capital(), 9500 + 99*1.005*65)
+        self.assertEqual(self.trader.active_positions["s2"]["version"], live.s2.VERSION)
+        self.assertEqual(notifier.normalize_strategy_code(live.s2.NAME), "S2")
         self.enterContext(patch.object(live, "send_trade_exit_alert", return_value=True))
         self.trader.process_live_strategy_2(spot, self.now.date(), self.now + dt.timedelta(minutes=1), 25000)
         row = pd.read_csv("data/journal.csv").iloc[0]
-        self.assertEqual(row["strategy"], "Strategy 2: Nifty 1M Pullback Scalper")
+        self.assertEqual(row["strategy"], live.s2.NAME)
         self.assertEqual(row["quoted_net_pnl"], round(9 * 65 - option_charges(101 * 65, 110 * 65, self.now.date()), 2))
         self.assertEqual(row["record_type"], "forward_paper")
         self.assertTrue(row["entry_alert_accepted"] and row["exit_alert_accepted"])
@@ -158,6 +154,17 @@ class PaperRuntimeTests(unittest.TestCase):
         saved = json.loads(Path("data/active_positions.json").read_text())
         self.assertNotIn("s2", saved)
         self.assertIn("f1", saved)
+
+    def test_cond60_overnight_restart(self):
+        self.trader.active_positions["s2"] = dict(
+            version=live.s2.VERSION, entry_time=self.now, qty=65, peak=.3, bars=99,
+            contract={"token":"1", "symbol":"TESTCE", "expiry":"2026-12-01"}, pending="EARLY_CUT")
+        self.trader.save_active_positions()
+        fresh = live.LivePaperTrader()
+        fresh.init_today_state(self.now.date() + dt.timedelta(days=1))
+        pos = fresh.active_positions["s2"]
+        self.assertEqual((pos["entry_time"], pos["qty"], pos["peak"], pos["bars"], pos["pending"]),
+                         (self.now, 65, .3, 99, "EARLY_CUT"))
 
     def test_telegram_restart_retry_and_legacy_dedup(self):
         self.assertEqual(notifier.normalize_strategy_code("Strategy 1: BankNIFTY 15M Directional Breakout"), "S1")
@@ -333,7 +340,7 @@ class PaperRuntimeTests(unittest.TestCase):
             self.assertNotIn("Decoupled", card_txt)
 
     def test_s1_breakout_survives_poll_latency_and_s2_grace_window(self):
-        from src.strategies import nifty_1m_scalper as scalper
+
 
         day = dt.date(2026, 12, 7)
         box_ts = pd.date_range("2026-12-07 09:15:00", periods=16, freq="min")
@@ -373,22 +380,11 @@ class PaperRuntimeTests(unittest.TestCase):
             stale_entry.assert_not_called()
             self.assertIsNone(fresh_trader.active_positions["s1"])
 
-        # S2 pullback grace allows 2m 45s poll latency (<= 3m)
-        stamps = pd.date_range("2026-12-07 09:15:00", periods=10, freq="min")
-        df_s2 = pd.DataFrame({"timestamp": stamps, "open": 25000.0, "high": 25005.0, "low": 24995.0, "close": 25001.0})
-        fills = pd.DataFrame({"close": [100.0]}, index=stamps[-1:])
-        with (
-            patch.object(scalper, "determine_morning_bias", return_value=1),
-            patch.object(scalper, "check_pullback_trigger", return_value=True),
-            patch.object(live, "get_active_option_contract", return_value={"token": "1", "symbol": "TESTCE"}),
-            patch.object(live, "select_dynamic_affordable_strike", return_value=(25000, fills, "TESTCE", "fixture", 100.0, 6500.0)),
-            patch.object(live, "send_trade_entry_alert", return_value=True) as s2_entry,
-            patch.object(live, "git_sync_push"),
-        ):
-            poll_s2 = stamps[-1].to_pydatetime() + dt.timedelta(minutes=2, seconds=45)
-            fresh_trader.process_live_strategy_2(df_s2, day, poll_s2, 25001.0)
-            s2_entry.assert_called_once()
-            self.assertIsNotNone(fresh_trader.active_positions["s2"])
+        # A stale crossover can never buy a later candle.
+        ts = pd.Timestamp(lag4).floor("30min") - live.s2.MIN
+        with patch.object(live.s2, "signals", return_value={ts: ("CE", 25000.)}), patch.object(live.s2, "enter") as enter:
+            fresh_trader.process_live_strategy_2(df_bn, day, lag4, 25000.)
+            enter.assert_not_called()
 
     def test_eod_accounting_reconciles_missed_sibling_and_notifies(self):
         from src.utils import journal_manager as journal

@@ -220,7 +220,12 @@ def log_trade_to_journal(target_date, strategy_name: str, trade_res: Dict[str, A
             if any(s in strategy_name for s in single_strats):
                 # Already logged today!
                 return
-            # Multi-trade strategies (Strategy 2 Nifty 1M Pullback Scalper):
+            if "cond60" in s_lower:
+                # An overnight exit and a second same-day trade can share entry HH:MM.
+                if "signal_time" in sub and (sub.signal_time.astype(str) == str(trade_res["signal_time"])).any():
+                    return
+                sub = sub.iloc[0:0]
+            # Legacy multi-trade strategies:
             # deduplicate exact match, <=2m entry clock drift, or overlapping [entry, exit] windows.
             new_e_sec = _parse_hms_seconds(entry_t)
             new_x_sec = _parse_hms_seconds(exit_t)
@@ -396,7 +401,7 @@ def refresh_markdown_journal():
             tgt_str = "Opposite SMA 10/30 Reversal" if is_fut or not tgt else f"₹{float(tgt):.2f}"
             sl = pos.get("stop_p", pos.get("sl_p", 0.0))
             sl_str = f"₹{float(sl):.2f}" if sl else "N/A"
-            entry_disp = f"{e_date_disp} {e_time}".strip() if is_fut else str(e_time)
+            entry_disp = f"{e_date_disp} {e_time}".strip() if is_fut or pos.get("version") else str(e_time)
 
             active_rows.append({
                 "strategy": strat_label,
@@ -407,7 +412,7 @@ def refresh_markdown_journal():
                 "tgt": tgt_str,
                 "sl": sl_str,
                 "cost": f"₹{float(cost):,.2f}",
-                "status": "🌙 OVERNIGHT ACTIVE" if is_fut else "🟢 ACTIVE / IN-PROGRESS",
+                "status": "🌙 OVERNIGHT ACTIVE" if is_fut or pos.get("version") else "🟢 ACTIVE / IN-PROGRESS",
             })
 
     # Load option ledger
@@ -536,7 +541,7 @@ def auto_catchup_missing_trading_days(api, df_all: pd.DataFrame, df_bn: pd.DataF
 
     # Import strategy evaluation functions lazily to avoid circular imports
     from daily_result_checker import evaluate_strategy_1
-    from src.strategies.nifty_1m_scalper import evaluate_strategy_2
+    from src.strategies.nifty_cond60 import evaluate_strategy_2
 
     df_all_dt = df_all.copy()
     df_all_dt["date_only"] = pd.to_datetime(df_all_dt["timestamp"]).dt.date
@@ -589,7 +594,7 @@ def auto_catchup_missing_trading_days(api, df_all: pd.DataFrame, df_bn: pd.DataF
         # Log any trades that occurred across the 2 active Options strategies
         eval_list = []
         if config.S1_ENABLED: eval_list.append(("Strategy 1: BankNIFTY 15M Directional Breakout", s1_res))
-        if config.S2_ENABLED: eval_list.append(("Strategy 2: Nifty 1M Pullback Scalper", s2_res))
+        if config.S2_ENABLED: eval_list.append(("Strategy 2: NIFTY 30m SMA 10/30 Cond60", s2_res))
 
         for s_name, s_res in eval_list:
             if s_res.get("trade_occurred", False):

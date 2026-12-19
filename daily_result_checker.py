@@ -2,7 +2,7 @@
 Multi-Index Options + Futures Daily Result Checker & Portfolio Auditor.
 Options Core (INR 38,000 Pool):
 1. Strategy 1: BankNIFTY 15M Directional Breakout (Trend Aligned 100-pt OTM, SL -25%, TP +80%)
-2. Strategy 2: Nifty 1M Pullback Option Scalper (Paper Only, Target +10%, SL -11.5%, 1-Loss Kill Switch)
+2. Strategy 2: NIFTY 30m SMA 10/30 Cond60 (paper only, overnight)
 
 Futures Core (Dedicated INR 3,50,000 Pool · Overnight ON):
 F1. Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI >50/<40, +1.5R BE Lock, Opposite-Cross Reversal)
@@ -20,7 +20,7 @@ import pyotp
 from src.data.smartapi_client import SmartConnect
 
 from src.features.greeks import black_scholes_price
-from src.strategies.nifty_1m_scalper import evaluate_strategy_2
+from src.strategies.nifty_cond60 import evaluate_strategy_2
 from src.strategies.nifty_futures_trend import (
     resample_completed_15m_bars,
     compute_futures_15m_indicators,
@@ -405,7 +405,7 @@ def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, f1
             print(f"-> STATUS: TRADE IN PROGRESS (LIVE OPEN POSITION)")
             sym_lbl = s.get("symbol") or f"{s.get('strike')} ({s.get('opt_type', s.get('leg', ''))})"
             print(f"   BUY {sym_lbl} @ INR {float(s.get('entry_p', 0)):.2f} (Capital: INR {float(s.get('cost', 0)):.2f})")
-            print(f"   Entry: {s.get('entry_time')} | Target: INR {float(s.get('target_p', 0)):.2f} | Stop Loss: INR {float(s.get('sl_p', 0)):.2f}")
+            print(f"   Entry: {s.get('entry_time')} | Target: {s.get('target_p', 'Progressive trail')} | Stop Loss: INR {float(s.get('sl_p', 0)):.2f}")
             print(f"   Position is currently active and managed live by cloud runner.")
             if "data_feed" in s:
                 print(f"   Option Data Feed: {s.get('data_feed')}")
@@ -432,7 +432,7 @@ def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, f1
         print("-" * 95)
 
     print_strategy_box("STRATEGY 1: BANKNIFTY 15M DIRECTIONAL BREAKOUT", s1)
-    print_strategy_box("STRATEGY 2: NIFTY 1M PULLBACK OPTION SCALPER (PAPER ONLY)", s2)
+    print_strategy_box("STRATEGY 2: NIFTY 30M SMA 10/30 COND60 (PAPER ONLY)", s2)
 
     if f1_summary:
         print("[FUTURES F1: NIFTY 15M SMA 10/30 TREND (OVERNIGHT ON · ₹3.50L POOL)]")
@@ -459,7 +459,8 @@ def print_portfolio_dashboard(target_date: datetime.date, s1: dict, s2: dict, f1
 
     strategies_list = [
         ("BankNIFTY 15M", "Strategy 1: BankNIFTY 15M Directional Breakout"),
-        ("Pullback Scalper", "Strategy 2: Nifty 1M Pullback Scalper (Paper Only)"),
+        ("Pullback Scalper", "Archived NIFTY 1M scalper"),
+        ("NIFTY 30m", "Strategy 2: NIFTY 30m SMA 10/30 Cond60 (Paper Only)"),
         (r"\bNifty 15M", "Archived: Nifty 15M Breakout (Removed)"),
         ("Decoupled Asymmetric Strangle", "Archived: Nifty DAS Strangle (Removed)"),
     ]
@@ -605,11 +606,11 @@ def run():
         if short_k in active_pos and active_pos[short_k]:
             pos = active_pos[short_k]
             pos_date = str(pos.get("entry_time", ""))[:10]
-            if pos_date == str(target_date):
+            if pos_date == str(target_date) or (pos.get("version") == "cond60-v1" and pos_date <= str(target_date)):
                 e_t = str(pos.get("entry_time", ""))
                 if "T" in e_t:
                     e_t = e_t.split("T")[-1].split(".")[0]
-                tgt_val = pos.get("target_p", 0.0)
+                tgt_val = pos.get("target_p", "Progressive trail")
                 sl_val = pos.get("stop_p", pos.get("sl_p", 0.0))
                 return {
                     "trade_occurred": True,
@@ -675,12 +676,12 @@ def run():
         return eval_func(df_candles, target_date, api=api)
 
     s1_res = get_strategy_evaluation("Strategy 1", "Strategy 1: BankNIFTY 15M Directional Breakout", evaluate_strategy_1, df_bn) if config.S1_ENABLED else {"status": "DISABLED", "trade_occurred": False, "reason": "Strategy disabled"}
-    s2_res = get_strategy_evaluation("Strategy 2", "Strategy 2: Nifty 1M Pullback Scalper", evaluate_strategy_2, df_all) if config.S2_ENABLED else {"status": "DISABLED", "trade_occurred": False, "reason": "Strategy disabled"}
+    s2_res = get_strategy_evaluation("Strategy 2", "Strategy 2: NIFTY 30m SMA 10/30 Cond60", evaluate_strategy_2, df_all) if config.S2_ENABLED else {"status": "DISABLED", "trade_occurred": False, "reason": "Strategy disabled"}
 
     # Record any unrecorded simulation trades for option strategies that haven't traded yet today
     active_evals = []
     if config.S1_ENABLED: active_evals.append(("Strategy 1: BankNIFTY 15M Directional Breakout", s1_res))
-    if config.S2_ENABLED: active_evals.append(("Strategy 2: Nifty 1M Pullback Scalper", s2_res))
+    if config.S2_ENABLED: active_evals.append(("Strategy 2: NIFTY 30m SMA 10/30 Cond60", s2_res))
 
     for s_name, s_res in active_evals:
         # Never reconcile or log in-progress / open live positions

@@ -3,7 +3,7 @@ Configuration module for Nifty & BankNifty Options + Nifty Futures Portfolio Eng
 Architecture:
 Options Core (INR 38,000 pool, 2 active slots <= INR 9,500/trade):
 1. Strategy 1: BankNIFTY 15M Directional Breakout (Trend Aligned 100-pt OTM, SL -25%, TP +80%)
-2. Strategy 2: Nifty 1M Pullback Option Scalper (Paper Only - Target +10%, SL -11.5%, 1-Loss Kill Switch)
+2. Strategy 2: NIFTY 30m SMA 10/30 Cond60 (paper only, overnight)
 
 Futures Core (Dedicated INR 3,50,000 pool, Overnight ON):
 F1. Futures F1: Nifty 15M SMA 10/30 Trend (2.0x ATR SL, RSI >50/<40, +1.5R BE Lock, Opposite-Cross Reversal)
@@ -64,21 +64,12 @@ class TradingConfig:
     S1_ENTRY_CUTOFF: str = "13:00"  # Avoid low-conviction afternoon chop
     S1_MAX_BUDGET: float = 9500.0
 
-    # STRATEGY 2: NIFTY 1M PULLBACK OPTION SCALPER (PAPER TRADE ONLY; FORMERLY STRATEGY 3)
+    # Strategy 2: NIFTY paper swing, one next-weekly lot.
     S2_ENABLED: bool = True
     S2_PAPER_ONLY: bool = True
-    S2_FAST_EMA: int = 9
-    S2_SLOW_EMA: int = 21
-    S2_TREND_EMA: int = 50
-    S2_TARGET_PCT: float = 0.10  # +10% target on ATM option premium
-    S2_SL_PCT: float = 0.115     # -11.5% stop loss on ATM option premium
-    S2_MAX_WINS: int = 4         # Max 4 wins per day
-    S2_MAX_LOSSES: int = 1       # Single-loss kill switch: 1 loss terminates trading for the day
-    S2_START_TIME: str = "09:20" # Avoid opening 09:15 wicks
-    S2_ENTRY_CUTOFF: str = "14:30" # Avoid late-day decay
-    S2_COOLDOWN_MINS: int = 10   # 10-minute cooldown between trades
-    S2_SKIP_TUESDAY: bool = False # False = All days active, True = Skip Tuesday expiry
-    S2_MAX_BUDGET: float = 9500.0
+    S2_SL_PCT: float = 0.30
+    S2_ENTRY_CUTOFF: str = "14:00"
+    S2_MAX_BUDGET: float = 6500.0
 
     # =========================================================================
     # FUTURES TREND ENGINE (DEDICATED CAPITAL POOL & OVERNIGHT PERSISTENCE)
@@ -116,7 +107,7 @@ class TradingConfig:
 
     ACTIVE_STRATEGIES: List[str] = field(default_factory=lambda: [
         "Strategy 1: BankNIFTY 15M Directional Breakout",
-        "Strategy 2: Nifty 1M Pullback Scalper",
+        "Strategy 2: NIFTY 30m SMA 10/30 Cond60",
     ])
     FUTURES_STRATEGIES: List[str] = field(default_factory=lambda: [
         "Futures F1: Nifty 15M SMA 10/30 Trend",
