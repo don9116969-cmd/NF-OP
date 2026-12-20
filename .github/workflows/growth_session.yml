@@ -1,0 +1,45 @@
+name: Growth session
+on:
+  workflow_call:
+    inputs:
+      session:
+        required: true
+        type: string
+      verify_only:
+        required: true
+        type: boolean
+jobs:
+  paper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 310
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests
+      - name: Monitor read-only market data
+        if: ${{ !inputs.verify_only }}
+        env:
+          TZ: Asia/Kolkata
+          ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
+          ANGEL_CLIENT_CODE: ${{ secrets.ANGEL_CLIENT_CODE }}
+          ANGEL_PASSWORD: ${{ secrets.ANGEL_PASSWORD || secrets.ANGEI_PASSWORD }}
+          ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GROWTH_CHECKPOINT: main
+          STOP_PAPER: ${{ vars.STOP_PAPER }}
+        run: python -u -m src.growth.runner --session ${{ inputs.session }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: recovery-${{ inputs.session }}-${{ github.run_attempt }}
+          path: data/growth.json
+          retention-days: 7

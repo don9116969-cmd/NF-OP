@@ -1,0 +1,34 @@
+name: Portfolio B Growth paper
+on:
+  schedule:
+    - cron: '20 3 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      verify_only:
+        type: boolean
+        default: true
+        description: Offline checks only
+
+permissions:
+  contents: write
+
+concurrency:
+  group: growth-paper-day
+  cancel-in-progress: false
+
+jobs:
+  morning:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/growth_session.yml
+    with:
+      session: am
+      verify_only: ${{ inputs.verify_only || false }}
+    secrets: inherit
+  afternoon:
+    needs: morning
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && !inputs.verify_only
+    uses: ./.github/workflows/growth_session.yml
+    with:
+      session: pm
+      verify_only: false
+    secrets: inherit

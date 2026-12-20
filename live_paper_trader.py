@@ -98,6 +98,7 @@ class LivePaperTrader:
     OPTION_KEYS = ("s1", "s2")
 
     def __init__(self, target_strategy: str = "all"):
+        self.growth_options = os.getenv("GROWTH_OPTIONS") == "1" and target_strategy == "futures"
         self.target_strategy = target_strategy.lower()  # 'all', 'options', 'futures', 's1', 's2', 'f1'
         self.lot_size = config.LOT_SIZE
         self.bn_lot_size = config.BANKNIFTY_LOT_SIZE
@@ -1056,22 +1057,25 @@ class LivePaperTrader:
             if f1_open else "   ⚪ *Overnight Position:* Flat (Watching next 15m cross)\n"
         )
 
-        send_telegram_alert(
-            f"🚀 *Trading Bot Woke Up (Options S1-S2 + Futures F1 Active)*\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"⏰ *Session Time:* {ist_now.strftime('%I:%M:%S %p')} IST\n"
-            f"📅 *Date:* {ist_now.strftime('%A, %d-%b-%Y')}\n\n"
-            f"📊 *Options Core (₹{config.INITIAL_CAPITAL:,.0f} Pool · 2 Slots <= ₹{config.MAX_CAPITAL_PER_TRADE:,.0f}):*\n"
-            f"• Strategy 1: BankNIFTY 15M Breakout (Dynamic Strike, SL -{int(config.S1_SL_PCT*100)}%, TP +{int(config.S1_TARGET_PCT*100)}%, Cutoff {config.S1_ENTRY_CUTOFF})\n"
-            f"• Strategy 2: NIFTY 30m SMA 10/30 Cond60 *(Paper Trade Only, SL -{config.S2_SL_PCT*100:.1f}%, progressive trail, overnight, M-1L ₹4k)*\n\n"
-            f"⚡ *Futures Trend F1 (Dedicated ₹{config.FUTURES_INITIAL_CAPITAL:,.0f} Pool · Overnight ON):*\n"
-            f"• 15m NIFTY FUT `SMA 10/30` | `2.0x ATR SL` | `RSI >50/<40` | `+1.5R BE Lock (+15 pts)`\n"
-            f"{f1_wake_line}\n"
-            f"🔔 S2 paper alerts use minute bars. Late exits reconcile after close.\n"
-            f"💡 Commands: /status, /today, /pnl, /summary, /journal",
-            alert_key=f"WAKEUP:{today_date}",
-            force=False
-        )
+        if self.growth_options:
+            send_telegram_alert("F1 futures paper online\n" + f1_wake_line, alert_key=f"WAKEUP:{today_date}")
+        else:
+            send_telegram_alert(
+                f"🚀 *Trading Bot Woke Up (Options S1-S2 + Futures F1 Active)*\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"⏰ *Session Time:* {ist_now.strftime('%I:%M:%S %p')} IST\n"
+                f"📅 *Date:* {ist_now.strftime('%A, %d-%b-%Y')}\n\n"
+                f"📊 *Options Core (₹{config.INITIAL_CAPITAL:,.0f} Pool · 2 Slots <= ₹{config.MAX_CAPITAL_PER_TRADE:,.0f}):*\n"
+                f"• Strategy 1: BankNIFTY 15M Breakout (Dynamic Strike, SL -{int(config.S1_SL_PCT*100)}%, TP +{int(config.S1_TARGET_PCT*100)}%, Cutoff {config.S1_ENTRY_CUTOFF})\n"
+                f"• Strategy 2: NIFTY 30m SMA 10/30 Cond60 *(Paper Trade Only, SL -{config.S2_SL_PCT*100:.1f}%, progressive trail, overnight, M-1L ₹4k)*\n\n"
+                f"⚡ *Futures Trend F1 (Dedicated ₹{config.FUTURES_INITIAL_CAPITAL:,.0f} Pool · Overnight ON):*\n"
+                f"• 15m NIFTY FUT `SMA 10/30` | `2.0x ATR SL` | `RSI >50/<40` | `+1.5R BE Lock (+15 pts)`\n"
+                f"{f1_wake_line}\n"
+                f"🔔 S2 paper alerts use minute bars. Late exits reconcile after close.\n"
+                f"💡 Commands: /status, /today, /pnl, /summary, /journal",
+                alert_key=f"WAKEUP:{today_date}",
+                force=False
+            )
 
         next_retry = time.monotonic() + 300
         while get_ist_now().time() < dtime(15, 5):
@@ -1195,7 +1199,7 @@ class LivePaperTrader:
             ("s1", self.process_live_strategy_1, df_bn, bn_spot),
             ("s2", self.process_live_strategy_2, df_all, spot),
         ):
-            if self.active_positions.get(key):
+            if not self.growth_options and self.active_positions.get(key):
                 process(candles, today, close_time, underlying)
 
         if config.F1_ENABLED and not df_fut.empty:
@@ -1334,7 +1338,11 @@ class LivePaperTrader:
             f_open_note = f"{dir_u} {f_open.get('symbol')} @ ₹{float(f_open['entry_p']):,.2f} (MTM {unr:+,.2f} | SL ₹{float(f_open['sl_p']):,.2f})"
 
         summary_key = f"SUMMARY:{today}"
-        if not is_alert_already_sent(summary_key):
+        if self.growth_options:
+            send_telegram_alert(
+                f"F1 futures paper · {today} · {f_trades_today} exits · ₹{f_daily_net:+,.2f}\n"
+                f"Balance ₹{f_balance:,.2f} {f_open_note}", alert_key=summary_key)
+        elif not is_alert_already_sent(summary_key):
             send_daily_summary_alert(
                 date_str=today.strftime("%d-%b-%Y"),
                 trades_count=trades_today,
@@ -1461,8 +1469,9 @@ class LivePaperTrader:
 
         # Start interactive Telegram listener daemon in background
         try:
-            self.tg_thread, self.tg_stop = start_interactive_bot_daemon(api=self.smart_api)
-            print("[SUCCESS] Interactive Telegram bot listener daemon started.")
+            if not self.growth_options:
+                self.tg_thread, self.tg_stop = start_interactive_bot_daemon(api=self.smart_api)
+                print("[SUCCESS] Interactive Telegram bot listener daemon started.")
         except Exception as e:
             print(f"[WARN] Could not start interactive Telegram bot daemon: {e}")
 

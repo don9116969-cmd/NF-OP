@@ -1,0 +1,320 @@
+"""Single writer. Background candle scans never mutate either paper account."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime,timedelta
+import os
+
+from . import model as gm
+from .feed import Feed,minute,MIN,universe
+from .paper_depth import ist_now
+from .telegram import describe,report
+from src.utils.market_calendar import get_next_trading_day
+
+BOOKS = ("growth","shadow")
+LATENCY = timedelta(milliseconds=200)
+
+
+def stamp(t):
+    return t.isoformat(" ",timespec="minutes")
+
+
+def sweep(levels,qty):
+    total = 0.
+    for price,units in levels:
+        take = min(qty,units)
+        total += take*price
+        qty -= take
+        if not qty:
+            return total
+    return None
+
+
+def buy(b,c,quote,now):
+    day = stamp(now)[:10]
+    for n in range(5,0,-1):
+        qty = c["lot"]*n
+        debit = sweep(quote.asks,qty)
+        if not debit:
+            continue
+        ep = debit/qty
+        if gm.size(b,c["slot"],day,ep,c["lot"],c["liq"])<n:
+            continue
+        p = gm.enter(b,c["slot"],stamp(now),c["side"],c["strike"],c["expiry"],
+                     c["lot"],ep,c["liq"],limit=n)
+        p.update(token=c["token"],symbol=c["symbol"],fill=quote.timestamp.isoformat(),
+                 source=quote.source,reference=c["price"],mark=quote.bids[0][0],asof=str(quote.timestamp),
+                 first_high=ep,first_low=ep,first_close=ep,entry_slip=ep/c["price"]-1)
+        return p
+
+
+class Engine:
+    def __init__(self,state,store,send,api,depth):
+        self.state,self.store,self.send = state,store,send
+        self.depth = depth
+        self.feed = Feed(api,depth)
+        self.worker = ThreadPoolExecutor(1)
+        self.jobs = {}
+        self.offers = {}
+        self.cursors = {}
+        self.retry = {}
+        self.processed = {}
+        self.consumed = {}
+        self.state.setdefault("audit",{})
+        self.paused = os.environ.get("STOP_PAPER","").lower() in ("1","true","yes")
+        self.heartbeat = ""
+        for _,_,p in self.open():
+            depth.track_open(p["token"])
+
+    def warm(self,day):
+        # Preload instruments outside the decision minute. Retry on demand.
+        def prepare():
+            for nifty in (True,False):
+                try:
+                    self.feed.chains[nifty] = universe(day,nifty)
+                except Exception as exc:
+                    print("Master unavailable",type(exc).__name__)
+        self.worker.submit(prepare)
+
+    def open(self):
+        for key in BOOKS:
+            for slot,p in list(self.state[key]["positions"].items()):
+                yield key,slot,p
+
+    def notify(self,key,text):
+        if key not in self.state["alerts"]:
+            self.state["alerts"] = self.state["alerts"][-149:]+[key]
+            self.send(text)
+            self.store.save(self.state)
+
+    def audit(self,end,result):
+        key = stamp(end)
+        self.state["audit"][key] = result
+        print("Growth decision",key,result)
+
+    def order_exit(self,key,p,reason,ref,now):
+        if not p["pending"]:
+            p["pending"] = reason
+        p.update(trigger=now.isoformat(),exit_ref=ref)
+        self.store.save(self.state)
+        if key=="growth":
+            self.send(f"Exit pending · {p['symbol']} · {p['pending']} · reference ₹{ref:.2f}")
+
+    def snapshot(self,token,after):
+        try:
+            return self.depth.snapshot(token,after)
+        except Exception as exc:
+            # A throttled fallback is an unavailable quote. Keep pending exits.
+            raise ConnectionError("depth fallback unavailable") from exc
+
+    def monitor(self,key,slot,p,now):
+        token = p["token"]
+        day = str(now.date())
+        if day>p["expiry"]:
+            self.notify("expired"+p["fill"],"Expired unresolved position. Entries suspended. Review "+p["symbol"])
+            return
+        if not p["pending"] and gm.timed(p,day,minute(now)):
+            self.order_exit(key,p,"expiry" if day==p["expiry"] else "time",p["mark"],now)
+        if not p["pending"]:
+            tag = key,slot,p["fill"]
+            cursor = self.cursors.get(tag,datetime.fromisoformat(p["fill"]))
+            ticks = list(self.depth.since(token,cursor))
+            if not ticks and (now-cursor).total_seconds()>3:
+                q = self.snapshot(token,now-timedelta(seconds=2))
+                if q:
+                    q.validate(ist_now())
+                    if q.timestamp>cursor:
+                        ticks.append((q.timestamp,q.bids[0][0]))
+                if not ticks and (now-max(cursor,now.replace(hour=9,minute=15,second=0))).total_seconds()>30:
+                    self.notify("stale"+day+token,"Quote feed delayed · "+p["symbol"])
+            for ts,bid in ticks:
+                self.cursors[tag] = ts
+                p.update(mark=bid,asof=str(ts))
+                if stamp(ts)==p["entry"]:
+                    p.update(first_high=max(bid,p["first_high"]),first_low=min(bid,p["first_low"]),first_close=bid)
+                reason = gm.barrier(p,bid,bid)
+                if reason:
+                    self.order_exit(key,p,reason,p["target"] if reason=="target" else p["stop"],ist_now())
+                    break
+        if p["pending"]:
+            after = datetime.fromisoformat(p["trigger"])+LATENCY
+            if now<after:
+                return
+            q = self.snapshot(token,max(after,now-timedelta(seconds=1)))
+            if not q:
+                if (now-after).total_seconds()>15:
+                    self.notify("exit"+p["fill"],"Exit waiting for fresh depth · "+p["symbol"])
+                return
+            q.validate(ist_now())
+            if (q.token!=token or q.timestamp<after or
+                    self.consumed.get((key,token),datetime.min)>=q.timestamp):
+                return
+            qty = p["lot"]*p["lots"]
+            proceeds = sweep(q.bids,qty)
+            if not proceeds or minute(ist_now())>=375:
+                return
+            self.consumed[key,token] = q.timestamp
+            xp = proceeds/qty
+            p.update(exit_quote=str(q.timestamp),exit_source=q.source,exit_slip=1-xp/p["exit_ref"],
+                     peak=max(p["peak"],xp/p["ep"]-1),mae=min(p["mae"],xp/p["ep"]-1))
+            b = self.state[key]
+            gm.settle(b,slot,stamp(ist_now()),xp,p["pending"])
+            self.store.save(self.state)
+            if key=="growth":
+                self.send(f"SELL · {p['reason']} · {p['symbol']} ×{p['lots']}\n"
+                          f"₹{p['ep']:.2f} → ₹{xp:.2f} · fees ₹{p['fees']:.2f} · net ₹{p['net']:+,.2f}\n"
+                          f"MFE {p['peak']:.1%} · MAE {p['mae']:.1%} · vs trigger {p['exit_slip']:+.2%} "
+                          f"(model +0.50%)\nBalance ₹{b['balance']:,.2f}")
+
+    def apply(self,token,rows,crosses):
+        for key,slot,p in self.open():
+            if p["token"]!=token or p["pending"]:
+                continue
+            old = p["stop"]
+            for t,(o,h,l,c,v) in rows.items():
+                ts = stamp(t)
+                if ts<p["entry"] or ts<=p["last"] or v<=0:
+                    continue
+                if ts==p["entry"]:
+                    p["entry_open"] = o
+                    p["open_slip"] = p["ep"]/o-1
+                    h,l,c = p["first_high"],p["first_low"],p["first_close"]
+                reason = gm.barrier(p,l,h)
+                if reason:
+                    self.order_exit(key,p,reason,p["target"] if reason=="target" else p["stop"],ist_now())
+                    break
+                gm.advance(p,ts,h,l,c,crosses.get(t,(p["side"],))[0]!=p["side"])
+                if p["pending"]:
+                    self.order_exit(key,p,p["pending"],c,ist_now())
+                    break
+            if p["stop"]>old and key=="growth":
+                self.send(f"{slot} · {p['state']} ₹{old:.2f} → ₹{p['stop']:.2f}\n"+describe(p))
+            self.store.save(self.state,p["stop"]>old or p["bars"]%15==1)
+
+    def process(self,now):
+        end = now.replace(second=0,microsecond=0)-MIN
+        for tag,future in list(self.jobs.items()):
+            if not future.done():
+                continue
+            del self.jobs[tag]
+            kind,token,t = tag
+            try:
+                result = future.result()
+            except Exception as exc:
+                self.retry[tag] = now+timedelta(seconds=4)
+                if kind=="scan":
+                    self.audit(t,"data error")
+                if now.second<12:
+                    continue
+                self.notify("feed"+kind+token+str(now.date()),f"{kind} {token} · data unavailable ({type(exc).__name__}). Retrying within window.")
+                continue
+            if kind=="bars":
+                rows,crosses = result
+                self.apply(token,rows,crosses)
+                if t in rows or minute(t)>=375:
+                    self.processed[token] = t
+                else:
+                    self.retry[tag] = now+timedelta(seconds=4)
+            else:
+                self.state["seen"] = self.state["seen"][-59:]+[stamp(t)]
+                self.audit(t,"awaiting quote" if result else "no qualified setup")
+                if result:
+                    self.depth.track_open(result["token"])
+                    self.offers[token] = (t,result,ist_now()+LATENCY)
+                self.store.save(self.state,False)
+        if now.second<1 or minute(end)<0:
+            return
+        for key,slot,p in self.open():
+            token = p["token"]
+            tag = ("bars",token,end)
+            if (p["pending"] or self.processed.get(token)==end or self.retry.get(tag,now)>now
+                    or any(j[:2]==tag[:2] for j in self.jobs)):
+                continue
+            start = datetime.fromisoformat(p["last"])+MIN if p["last"] else datetime.fromisoformat(p["entry"])
+            if start<=end:
+                self.jobs[tag] = self.worker.submit(self.feed.completed,token,start,end,slot=="NIFTY")
+        s = gm.SIGNALS.get(minute(end))
+        if end.minute in (29,59) and minute(end)<285:
+            s = "NIFTY"
+        if s and stamp(end) not in self.state["seen"]:
+            tag = ("scan",s,end)
+            if tag not in self.jobs and self.retry.get(tag,now)<=now:
+                self.jobs[tag] = self.worker.submit(self.feed.scan,end,s)
+
+    def enter(self,now):
+        for s,(end,c,after) in list(self.offers.items()):
+            if (now>=end+2*MIN or self.store.failed or self.paused or
+                    any(p["expiry"]<str(now.date()) for _,_,p in self.open())):
+                del self.offers[s]
+                self.audit(end,"paused or timed out")
+                self.send(f"Skipped {s} · paused, expired window or checkpoint offline")
+                continue
+            if now<after or any(p["pending"] for _,_,p in self.open()):
+                continue
+            q = self.snapshot(c["token"],max(after,now-timedelta(seconds=1)))
+            if not q:
+                continue
+            now = ist_now()
+            q.validate(now)
+            if q.token!=c["token"] or q.timestamp<after:
+                continue
+            if now>=end+2*MIN:
+                continue
+            del self.offers[s]
+            self.audit(end,"blocked by limits or depth")
+            for key in BOOKS:
+                b = self.state[key]
+                if any(r["strategy"]==s and (r["entry"][:10]==str(now.date()) or r["exit"]>=stamp(now)) for r in b["history"]):
+                    continue
+                p = buy(b,c,q,now)
+                if p:
+                    p["delay"] = (now-end-MIN).total_seconds()
+                    if key=="growth":
+                        self.audit(end,"filled "+q.source)
+                    self.store.save(self.state)
+                    if key=="growth":
+                        self.send("BUY · "+describe(p)+f"\n{q.source} · {p['delay']:.2f}s after boundary · "
+                                  f"vs signal close {p['entry_slip']:+.2%} (model +0.50% vs open)")
+                elif key=="growth":
+                    self.send(f"Skipped {s} · limits, position, breaker or insufficient depth")
+
+    def step(self,now):
+        day = str(now.date())
+        if self.heartbeat!=stamp(now):
+            self.heartbeat = stamp(now)
+            self.state["health"] = f"{self.heartbeat} IST · "+("WS connected" if self.depth.connected.is_set() else "REST fallback")
+            for key in BOOKS:
+                gm.month(self.state[key],day)
+            self.store.save(self.state,False)
+        if 0<=minute(now)<375:
+            for key,s,p in self.open():
+                try:
+                    self.monitor(key,s,p,ist_now())
+                except (ConnectionError,ValueError,TimeoutError,RuntimeError) as exc:
+                    self.notify("quote"+day+s,f"{s} · quote rejected {type(exc).__name__}")
+        if 0<minute(now)<=375:
+            self.process(now)
+            if minute(now)<375:
+                try:
+                    self.enter(ist_now())
+                except (ValueError,TimeoutError,ConnectionError,RuntimeError) as exc:
+                    self.notify("buy"+day,"Waiting for valid depth · "+type(exc).__name__)
+
+    def summaries(self,day):
+        nxt = get_next_trading_day(day)
+        start = datetime.combine(day,datetime.min.time())+555*MIN
+        expected = [stamp(start+i*MIN) for i in (*range(14,285,30),*gm.SIGNALS)]
+        reasons = [self.state["audit"].get(t,"missed") for t in expected]
+        gaps = [t[-5:] for t,r in zip(expected,reasons) if r in ("missed","data error","awaiting quote","paused or timed out")]
+        fills = [p for p in self.state["growth"]["history"]+list(self.state["growth"]["positions"].values())
+                 if p["entry"][:10]==str(day) and "open_slip" in p]
+        if fills:
+            self.notify("slip"+str(day),f"Entry cost vs minute open · {len(fills)} observed · "
+                        f"{sum(p['open_slip'] for p in fills)/len(fills):+.2%} · model +0.50%")
+        self.notify("coverage"+str(day),f"Decision coverage {len(expected)-len(gaps)}/{len(expected)} · "
+                    f"gaps {', '.join(gaps) or 'none'} · WS {self.depth.minutes.summary()['reconnects']} reconnects this shift")
+        commands = ["/today","/strategies","/shadow"]
+        if nxt.isocalendar()[:2]!=day.isocalendar()[:2]:
+            commands.append("/weekly")
+        if nxt.month!=day.month:
+            commands.append("/monthly")
+        for cmd in commands:
+            self.notify(str(day)+cmd,report(self.state,cmd,day))

@@ -1,0 +1,138 @@
+"""Read-only SmartAPI histories. Never reconstruct missing prices."""
+from datetime import datetime, timedelta
+from itertools import groupby
+from pathlib import Path
+import time
+from math import isfinite
+
+import pandas as pd
+
+from src.data.real_option_feed import ensure_scrip_master, SCRIP_MASTER_PATH
+from src.strategies.nifty_cond60 import signals
+from src.utils.market_calendar import get_next_trading_day
+from . import model as gm
+from .paper_depth import ist_now
+
+MIN = timedelta(minutes=1)
+
+
+def minute(t):
+    return t.hour * 60 + t.minute - 555
+
+
+def universe(day, nifty):
+    name = "NIFTY" if nifty else "BANKNIFTY"
+    rows = ensure_scrip_master(max_age_hours=16, name=name)
+    if time.time() - Path(SCRIP_MASTER_PATH).stat().st_mtime > 16*3600:
+        raise ValueError("old master")
+    chain = {}
+    for r in rows:
+        expiry = datetime.strptime(r["expiry"], "%d%b%Y").date()
+        if expiry >= day and r["exch_seg"] == "NFO":
+            key = int(float(r["strike"])/100), r["symbol"][-2:]
+            chain.setdefault(expiry, {})[key] = (str(r["token"]),int(r["lotsize"]),r["symbol"])
+    expiry = sorted(chain)[int(nifty)]
+    dte = (expiry-day).days
+    if not (5<=dte<=21 if nifty else 1<=dte<=10 and get_next_trading_day(day)<=expiry):
+        return {}
+    return {key:(*v,expiry.isoformat()) for key,v in chain[expiry].items()}
+
+
+class Feed:
+    def __init__(self,api,depth):
+        self.fetch = api.getCandleData
+        self.depth = depth
+        self.next_call = 0
+        self.chains = {}
+
+    def candles(self, token, start, end, exchange="NFO"):
+        time.sleep(max(0,self.next_call-time.monotonic()))
+        self.next_call = time.monotonic()+.51
+        payload = dict(exchange=exchange,symboltoken=str(token),interval="ONE_MINUTE",
+                       fromdate=start.strftime("%Y-%m-%d %H:%M"),todate=end.strftime("%Y-%m-%d %H:%M"))
+        result = self.fetch(payload)
+        if not result or not result.get("status"):
+            raise ConnectionError("candle feed")
+        bars = {}
+        for row in result.get("data") or []:
+            t = datetime.fromisoformat(row[0]).replace(tzinfo=None)
+            if start<=t<=end and 0<=minute(t)<375:
+                o,h,l,c,v = map(float,row[1:6])
+                if not all(map(isfinite,(o,h,l,c,v))) or t in bars or not 0<l<=min(o,c)<=max(o,c)<=h or not v>=0:
+                    raise ValueError("invalid candle")
+                bars[t] = (o,h,l,c,v)
+        return dict(sorted(bars.items()))
+
+    def nifty(self,end):
+        data = self.candles("99926000",end.replace(hour=9,minute=15)-timedelta(days=25),end,"NSE")
+        if (end not in data or len(data)<3000 or
+                sum(t.date()==end.date() for t in data)!=minute(end)+1):
+            raise ValueError("missing NIFTY history")
+        frame = pd.DataFrame([(t,r[3]) for t,r in data.items()],columns=["timestamp","close"])
+        return signals(frame,pd.Timestamp(end+MIN))
+
+    def scan(self,end,slot):
+        nifty = slot=="NIFTY"
+        m = minute(end)
+        if nifty:
+            side,spot = self.nifty(end).get(end,(None,None))
+            if not side:
+                return
+        if nifty not in self.chains:
+            self.chains[nifty] = universe(end.date(),nifty)
+        chain = self.chains[nifty]
+        if not chain:
+            return
+        cache = {}
+        def history(key):
+            if key not in cache:
+                if ist_now()>=end+2*MIN:
+                    raise TimeoutError("signal expired")
+                token = chain[key][0]
+                self.depth.subscribe([token])
+                rows = self.candles(token,end-(60 if slot=="Buffer" else 4)*MIN,end)
+                # Angel historical NFO volume is lots. Depth quantities already use units.
+                lot = chain[key][1]
+                if any(not r[4].is_integer() for r in rows.values()):
+                    raise ValueError("fractional contracts")
+                cache[key] = {minute(t):(*r[:4],r[4]*lot) for t,r in rows.items()}
+            return cache[key]
+        if not nifty:
+            rows = self.candles("99926009",end.replace(hour=9,minute=15)-timedelta(days=8),end,"NSE")
+            bars = {minute(t):r for t,r in rows.items() if t.date()==end.date()}
+            prior = max(t.date() for t in rows if t.date()<end.date())
+            prev = [r for t,r in rows.items() if t.date()==prior]
+            if len(bars)!=m+1 or len(prev)!=375 or get_next_trading_day(prior)!=end.date():
+                raise ValueError("missing BankNIFTY minutes")
+            spot = bars[m][3]
+            def quote(k,s,i):
+                r = history((k,s)).get(i)
+                return r[3] if r and r[4]>0 else 0
+            side = gm.bank_signal(slot,bars,(max(r[1] for r in prev),min(r[2] for r in prev)),quote)
+            if not side:
+                return
+        ranked = [(gm.rank(slot,side,spot,k),k) for k,s in chain if s==side]
+        ordered = sorted((rank,k) for rank,k in ranked if rank is not None)
+        for _,group in groupby(ordered,key=lambda x:x[0]):
+            eligible = []
+            for _,k in group:
+                token,lot,symbol,expiry = chain[k,side]
+                data = history((k,side))
+                if m not in data:
+                    # An absent near strike cannot be treated as unaffordable.
+                    raise ValueError("unconfirmed signal minute")
+                price,v = data[m][3:]
+                if gm.eligible(slot,price,v,lot):
+                    liq = min(data[i][4] if i in data else 0 for i in range(m-4,m+1))
+                    eligible.append(dict(token=token,lot=lot,symbol=symbol,expiry=expiry,side=side,
+                                         strike=k,price=price,v=v,liq=liq,slot=slot))
+            if eligible:
+                return min(eligible,key=lambda x:(-x["v"],x["strike"]))
+
+    def completed(self,token,start,end,nifty):
+        bars = self.candles(token,start,end)
+        if end not in bars and ist_now()<end+MIN+timedelta(seconds=12):
+            raise ValueError("candle not published")
+        # Opposite signals only become actionable at a completed clock boundary.
+        crosses = self.nifty(end) if nifty and any(t.minute in (29,59) for t in bars) else {}
+        return bars,crosses

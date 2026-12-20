@@ -1,0 +1,31 @@
+{
+  "version": "Portfolio B Growth V1.0",
+  "growth": {
+    "shadow": false,
+    "balance": 75000,
+    "positions": {},
+    "history": [],
+    "losses": 0,
+    "until": "",
+    "used": "",
+    "month": "",
+    "total": 0.0,
+    "armed": false,
+    "paused": false
+  },
+  "shadow": {
+    "shadow": true,
+    "balance": 75000,
+    "positions": {},
+    "history": [],
+    "losses": 0,
+    "until": "",
+    "used": "",
+    "month": "",
+    "total": 0.0,
+    "armed": false,
+    "paused": false
+  },
+  "seen": [],
+  "alerts": []
+}

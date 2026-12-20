@@ -1,0 +1,152 @@
+"""Read-only, chat-scoped paper dashboard. Network and plotting stay off the tick loop."""
+import csv
+import io
+import os
+import queue
+import threading
+import time
+from datetime import date
+from pathlib import Path
+import requests
+
+from . import model as gm
+from .paper_depth import ist_now
+
+MENU = ("/status /portfolio /positions /today /weekly /monthly /strategies "
+        "/equity /risk /trades /stats /shadow /futures /help")
+HEADER = "PAPER · "+gm.VERSION+"\n"
+
+
+def stats(rows):
+    wins = [r["net"] for r in rows if r["net"]>0]
+    net = sum(r["net"] for r in rows)
+    loss = sum(wins)-net
+    pf = f"{sum(wins)/loss:.2f}" if loss>.001 else "—"
+    return f"{len(rows)} trades · ₹{net:+,.2f} · WR {len(wins)/max(1,len(rows)):.1%} · PF {pf}"
+
+
+def describe(p):
+    qty = p["lot"]*p["lots"]
+    mark = p.get("mark",p["ep"])
+    return (f"{p['strategy']} {p['symbol']} × {p['lots']} lot(s) ({qty})\n"
+            f"₹{p['ep']:.2f} → bid ₹{mark:.2f} · gross ₹{(mark-p['ep'])*qty:+,.2f} "
+            f"as of {p.get('asof','entry')}\n"
+            f"{p['state']} ₹{p['stop']:.2f} · TP {p['target'] or 'open'} · "
+            f"MFE {p['peak']:.1%} / MAE {p['mae']:.1%} {p['pending']}")
+
+
+def report(state,cmd,day):
+    b = state["growth"]
+    rows = b["history"]
+    pos = list(b["positions"].values())
+    value = sum(p["premium"] for p in pos)
+    free = b["balance"]-sum(p["reserved"] for p in pos)
+    mtm = sum((p.get("mark",p["ep"])-p["ep"])*p["lot"]*p["lots"] for p in pos)
+    overview = (f"Closed ₹{b['balance']:,.2f} · return {b['balance']/gm.BASE-1:+.2%}\n"
+                f"Free ₹{free:,.0f} · premium ₹{value:,.0f} / ₹{gm.capacity(b):,.0f}\n"
+                f"{len(pos)} open · last gross MTM ₹{mtm:+,.2f}")
+    if cmd in ("/status","/portfolio","/pnl","/summary"):
+        return overview+"\n"+stats(rows)+"\n"+state.get("health","Starting")+"\n/help"
+    if cmd=="/positions":
+        return "\n\n".join(map(describe,pos)) or "Flat"
+    if cmd in ("/weekly","/monthly","/today"):
+        def period(d):
+            return d.isocalendar()[:2] if cmd=="/weekly" else (d.year,d.month) if cmd=="/monthly" else d
+        subset = [p for p in rows if period(date.fromisoformat(p["exit"][:10]))==period(day)]
+        return f"{cmd[1:]} · through {day} IST\n"+stats(subset)+"\n"+overview
+    if cmd=="/strategies":
+        return "\n".join(s+" · "+stats([r for r in rows if r["strategy"]==s]) for s in gm.SLOTS)
+    if cmd=="/shadow":
+        other = state["shadow"]
+        return ("Growth "+stats(rows)+f"\nRisk-managed ₹{other['balance']:,.2f} · "+
+                stats(other["history"])+"\n"+"\n".join(map(describe,other["positions"].values())))
+    if cmd in ("/trades","/journal"):
+        return "\n".join(f"{r['exit']} {r['strategy']} {r['symbol']} ×{r['lots']} "
+                         f"{r['reason']} ₹{r['net']:+,.2f}" for r in rows[-10:]) or "No exits yet"
+    if cmd in ("/risk","/stats","/equity"):
+        top = gm.BASE
+        worst = 0
+        for r in rows:
+            top = max(top,r["balance"])
+            worst = max(worst,1-r["balance"]/top)
+        ex = sum(sorted(r["net"] for r in rows)[:len(rows)-(len(rows)+19)//20])
+        return (overview+"\n"+stats(rows)+f"\nClosed DD now {1-b['balance']/top:.2%} · max {worst:.2%}"
+                f"\nEx best 5% ₹{ex:+,.2f} · premium at risk ₹{value:,.2f}"
+                f"\nNIFTY paused {b['paused']} · BN1 resume {b['until'] or 'unrestricted'}")
+    if cmd=="/futures":
+        path = Path("data/futures_journal.csv")
+        if path.exists():
+            with path.open(encoding="utf-8-sig") as f:
+                journal = list(csv.DictReader(f))
+            return "F1 at checkout · separate\n"+stats([{"net":float(r["net_pnl"])} for r in journal])
+        return "F1 journal unavailable"
+    return MENU
+
+
+def chart(state):
+    from matplotlib.figure import Figure
+    fig = Figure(figsize=(8,4),tight_layout=True)
+    ax = fig.subplots()
+    for key in ("growth","shadow"):
+        ax.step(range(1+len(state[key]["history"])),[gm.BASE]+[r["balance"] for r in state[key]["history"]],
+                where="post",label=key)
+    ax.set(title=gm.VERSION+" · paper",xlabel="Closed trade per book",ylabel="INR")
+    ax.legend()
+    out = io.BytesIO()
+    fig.savefig(out,format="png")
+    return out.getvalue()
+
+
+class Telegram:
+    def __init__(self,read):
+        self.read = read
+        self.chat = os.environ["TELEGRAM_CHAT_ID"]
+        self.url = "https://api.telegram.org/bot"+os.environ["TELEGRAM_BOT_TOKEN"]+"/"
+        self.messages = queue.Queue()
+        self.send = self.messages.put
+        for target in (self.poll,self.deliver):
+            threading.Thread(target=target,daemon=True).start()
+
+    def deliver(self):
+        while True:
+            message = self.messages.get()
+            try:
+                if isinstance(message,tuple):
+                    cmd,state = message
+                    text = report(state,cmd,ist_now().date())
+                else:
+                    cmd,text = "",message
+                for attempt in range(3):
+                    try:
+                        if cmd=="/equity":
+                            r = requests.post(self.url+"sendPhoto",data=dict(chat_id=self.chat,caption=HEADER+text),
+                                              files={"photo":("equity.png",chart(state),"image/png")},timeout=10)
+                        else:
+                            r = requests.post(self.url+"sendMessage",data=dict(chat_id=self.chat,text=HEADER+text[:3900]),timeout=10)
+                        if r.json()["ok"]:
+                            break
+                    except Exception:
+                        pass
+                    time.sleep(2)
+                else:
+                    print("Telegram delivery failed")
+            except Exception as exc:
+                print("Dashboard",type(exc).__name__)
+            finally:
+                self.messages.task_done()
+
+    def poll(self):
+        offset = 0
+        while True:
+            try:
+                response = requests.get(self.url+"getUpdates",params=dict(offset=offset,timeout=15),timeout=22)
+                for u in response.json()["result"]:
+                    offset = u["update_id"]+1
+                    msg = u.get("message",{})
+                    if str(msg.get("chat",{}).get("id"))!=self.chat or time.time()-msg.get("date",0)>300:
+                        continue
+                    text = msg.get("text","")
+                    if text.startswith("/"):
+                        self.send((text.split()[0].split("@")[0].lower(),self.read()))
+            except Exception:
+                time.sleep(5)

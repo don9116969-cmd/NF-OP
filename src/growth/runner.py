@@ -1,0 +1,87 @@
+"""GitHub paper sessions. No order client is exposed to the engine."""
+import argparse
+import copy
+import os
+import time
+import pyotp
+
+from src.data.smartapi_client import SmartConnect
+from src.utils.market_calendar import is_trading_day
+from .state import Store,load
+from .engine import Engine
+from .paper_depth import MarketDepth,ist_now
+from .telegram import Telegram,report
+
+
+def run(session):
+    now = ist_now()
+    day = now.date()
+    stop = now.replace(hour=11 if session=="am" else 15,minute=40 if session=="am" else 31,
+                       second=0,microsecond=0)
+    if not is_trading_day(day) or now>=stop:
+        print("Outside scheduled session")
+        return
+    state = load()
+    telegram = Telegram(lambda:copy.deepcopy(state))
+    store = Store(telegram.send)
+    handoff = state.get("handoff","")
+    if session=="am":
+        state["handoff"] = ""
+    state["audit"] = {k:v for k,v in state.get("audit",{}).items() if k.startswith(str(day))}
+    depth = None
+    try:
+        api_key,client = os.environ["ANGEL_API_KEY"],os.environ["ANGEL_CLIENT_CODE"]
+        for attempt in range(3):
+            try:
+                api = SmartConnect(api_key=api_key,timeout=8)
+                code = pyotp.TOTP(os.environ["ANGEL_TOTP_SECRET"]).now()
+                auth = api.generateSession(client,os.environ["ANGEL_PASSWORD"],code)["data"]
+                depth = MarketDepth(api)
+                depth.start(api_key,client,auth["jwtToken"],auth["feedToken"])
+                break
+            except Exception:
+                if attempt==2:
+                    raise RuntimeError("market data login failed") from None
+                time.sleep(32)
+        engine = Engine(state,store,telegram.send,api,depth)
+        engine.warm(day)
+        if session=="pm" and handoff!=str(day):
+            engine.paused = True
+            telegram.send("Missing morning handoff. Managing recorded exits only. Review the morning run and ledger.")
+        if engine.paused:
+            telegram.send("New entries paused")
+        engine.notify(str(day)+session,("Morning" if session=="am" else "Handoff")+
+                      f" · {ist_now():%H:%M:%S} IST\n"+report(state,"/portfolio",day)+"\n"+report(state,"/positions",day))
+        errors = 0
+        while ist_now()<stop:
+            try:
+                engine.step(ist_now())
+                errors = 0
+            except Exception as exc:
+                engine.notify(str(day)+type(exc).__name__,"Monitor error · "+type(exc).__name__)
+                errors += 1
+                if errors>=10:
+                    raise
+                time.sleep(1)
+            time.sleep(.2)
+        if session=="pm":
+            engine.summaries(day)
+            telegram.send(("/equity",copy.deepcopy(state)))
+        else:
+            state["handoff"] = str(day)
+        engine.worker.shutdown(wait=False,cancel_futures=True)
+    except Exception as exc:
+        telegram.send("Paper runner failed · "+type(exc).__name__+" · inspect Actions")
+        raise RuntimeError(type(exc).__name__) from None
+    finally:
+        if depth:
+            depth.close()
+        store.save(state)
+        store.flush()
+        telegram.messages.join()
+
+
+if __name__=="__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--session",choices=["am","pm"],required=True)
+    run(parser.parse_args().session)
