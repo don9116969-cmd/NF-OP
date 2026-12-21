@@ -15,7 +15,7 @@ from .paper_depth import ist_now
 
 MENU = ("/status /portfolio /positions /today /weekly /monthly /strategies "
         "/equity /risk /trades /stats /shadow /futures /help")
-HEADER = "PAPER · NF-OP · F1 / Cond60 / BN-1\n"
+HEADER = "PAPER · NF-OP · F1 + Portfolio B Growth\n"
 
 
 def stats(rows):
@@ -63,7 +63,7 @@ def report(state,cmd,day):
         return line
     total = balance+state["growth"]["balance"]
     footer = f"\n\nCombined closed equity ₹{total:,.2f} · separate pools" if cmd in ("/status","/portfolio","/today","/weekly","/monthly","/stats","/pnl","/summary") else ""
-    return "Options · Cond60 / BN-1\n"+text+"\n\n"+line+footer
+    return "Options · Cond60 / BN-1 / E4 / Buffer\n"+text+"\n\n"+line+footer
 
 
 def options_report(state,cmd,day):
@@ -91,7 +91,7 @@ def options_report(state,cmd,day):
         subset = [p for p in rows if period(date.fromisoformat(p["exit"][:10]))==period(day)]
         return f"{cmd[1:]} · through {day} IST\n"+stats(subset)+"\n"+overview
     if cmd=="/strategies":
-        return "\n".join(s+" · "+stats([r for r in rows if r["strategy"]==s]) for s in (("NIFTY","BN1") if state.get("mode")=="unified" else gm.SLOTS))
+        return "\n".join(s+" · "+stats([r for r in rows if r["strategy"]==s]) for s in gm.SLOTS)
     if cmd=="/shadow":
         other = state["shadow"]
         return ("Growth "+stats(rows)+f"\nRisk-managed ₹{other['balance']:,.2f} · "+

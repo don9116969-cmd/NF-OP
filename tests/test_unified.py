@@ -29,14 +29,42 @@ class UnifiedTests(unittest.TestCase):
         self.engine=Engine(self.state,self.store,Mock(),self.api,self.depth)
         self.addCleanup(self.engine.worker.shutdown)
 
-    def test_retired_slots_and_shadow_cannot_open(self):
-        self.assertEqual(self.engine.signals,{354:"BN1"})
+    def test_all_growth_windows_and_one_book(self):
+        self.assertEqual(self.engine.signals,{339:"E4",354:"BN1",359:"Buffer"})
         self.assertEqual(self.engine.books,("growth",))
-        for s in ("Buffer","E4"):
-            self.engine.offers[s]=(self.now-timedelta(minutes=1),{},self.now)
-        self.engine.enter(self.now)
-        self.depth.snapshot.assert_not_called()
-        self.assertFalse(self.engine.offers)
+        with patch.object(self.engine.worker,"submit") as submit:
+            for h,m,s in [(10,0,"NIFTY"),(14,55,"E4"),(15,10,"BN1"),(15,15,"Buffer")]:
+                now=self.now.replace(hour=h,minute=m)
+                self.engine.process(now)
+                submit.assert_called_once_with(self.engine.feed.scan,now.replace(second=0)-timedelta(minutes=1),s)
+                self.engine.jobs.clear()
+                submit.reset_mock()
+
+    def offer(self,s,now,price,lot):
+        token=str(len(self.state["growth"]["positions"])+1)
+        c=dict(slot=s,price=price,token=token,lot=lot,symbol=s+"CE",strike=60000,
+               side="CE",liq=40000,expiry="2026-12-29")
+        self.engine.offers[s]=(now.replace(second=0)-timedelta(minutes=1),c,now)
+        self.depth.snapshot.return_value=Depth(token,now,((price-1,300),),((price,300),),"WS")
+        with patch("src.growth.engine.ist_now",return_value=now):
+            self.engine.enter(now)
+
+    def test_four_fills_share_one_account(self):
+        for h,m,s,price,lot in [(10,0,"NIFTY",50,65),(14,55,"E4",100,30),
+                                (15,10,"BN1",160,30),(15,15,"Buffer",150,30)]:
+            self.offer(s,self.now.replace(hour=h,minute=m),price,lot)
+        pos=self.state["growth"]["positions"]
+        self.assertEqual(set(pos),{"NIFTY","E4","BN1","Buffer"})
+        self.assertEqual(sum(p["premium"] for p in pos.values()),15550)
+        self.assertFalse(self.state["shadow"]["positions"])
+        self.assertEqual(self.state["f1"]["balance"],348776.03)
+
+    def test_bank_slots_share_premium_ceiling(self):
+        self.offer("E4",self.now.replace(hour=14,minute=55),250,30)
+        self.offer("BN1",self.now,250,30)
+        self.offer("Buffer",self.now.replace(minute=15),100,30)
+        self.assertEqual(set(self.state["growth"]["positions"]),{"E4","BN1"})
+        self.assertFalse(self.state["shadow"]["positions"])
 
     def test_pool_isolation_and_shadow(self):
         offer=dict(slot="BN1",price=400,token="34",lot=30,symbol="TESTCE",strike=60000,
@@ -55,8 +83,8 @@ class UnifiedTests(unittest.TestCase):
             text=report(self.state,cmd,self.now.date())
             self.assertIn("F1",text)
             self.assertIn("BN-1",text)
-            self.assertNotIn("Buffer",text)
-            self.assertNotIn("E4",text)
+            self.assertIn("Buffer",text)
+            self.assertIn("E4",text)
         self.assertIn("SHORT",report(self.state,"/positions",self.now.date()))
         self.assertIn("423,776.03",report(self.state,"/portfolio",self.now.date()))
         self.assertTrue(chart(self.state).startswith(b"\x89PNG"))

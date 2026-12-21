@@ -55,8 +55,8 @@ def run(session,unified=False):
         if unified:
             futures = Futures(api,store,day,telegram.send)
             state["f1"] = snapshot(futures.trader)
-            if state["shadow"]["positions"] or set(state["growth"]["positions"])-{"NIFTY","BN1"}:
-                telegram.send("Retired paper holdings are exit-only until flat.")
+            if state["shadow"]["positions"]:
+                telegram.send("Existing shadow holdings are exit-only until flat.")
         engine = Engine(state,store,telegram.send,api,depth)
         warm = engine.warm(day)
         if first_start:

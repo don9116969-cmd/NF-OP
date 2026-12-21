@@ -1,6 +1,6 @@
 # NF-OP Unified Paper
 
-The scheduled bot runs NIFTY Cond60 and BankNIFTY BN-1 on a shared ₹75,000 options account. F1 keeps its separate ₹3,50,000 starting pool and its existing journal. See [the operating guide](GROWTH.md) for scheduling, Telegram and recovery.
+The scheduled bot runs NIFTY Cond60, BankNIFTY BN-1, E4 Recovery and Buffer on a shared ₹75,000 options account. F1 keeps its separate ₹3,50,000 starting pool and its existing journal. See [the operating guide](GROWTH.md) for scheduling, Telegram and recovery.
 
 ## Archived implementation notes
 

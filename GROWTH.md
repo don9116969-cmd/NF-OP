@@ -1,17 +1,17 @@
 # NF-OP unified paper runner
 
-One scheduled workflow runs F1, NIFTY Cond60 and BN-1. The reusable session file has no independent trigger. Each shift has one Angel login, one depth stream, one history limiter and one Telegram command listener. No broker orders are submitted.
+One scheduled workflow runs F1 and all four Portfolio B Growth V1.0 options strategies. The reusable session file has no independent trigger. Each shift has one Angel login, one depth stream, one history limiter and one Telegram command listener. No broker orders are submitted.
 
 ## Capital and migration
 
 | Pool | Starting balance | Rules |
 | --- | ---: | --- |
-| Options | ₹75,000 | NIFTY and BN-1 share realized equity, reservations and premium capacity |
+| Options | ₹75,000 | NIFTY Cond60, BN-1, E4 Recovery and Buffer share realized equity, reservations and premium capacity |
 | F1 | ₹3,50,000 | Rebuild from the existing forward paper futures journal. Continue the held contract, cursor, stops and rollover rules |
 
-The combined display adds closed balances only. Neither pool funds the other. NIFTY adds one lot per ₹1,25,000 of options profit up to three. BN-1 adds its second lot at ₹1,70,000 of options equity and another every ₹65,000 up to five. Friday entries are limited to two lots. Liquidity, cash and the shared premium ceiling still apply.
+The combined display adds closed balances only. Neither pool funds the other. NIFTY adds one lot per ₹1,25,000 of options profit up to three. Each BankNIFTY strategy adds its second lot at ₹1,70,000 of options equity and another every ₹65,000 up to five. Friday entries are limited to two lots. Liquidity, cash and the shared premium ceiling still apply.
 
-The options ledger keeps its original version and growth key for compatibility. The mode field selects the unified dashboard and entry filter. E4, Buffer and the comparison book cannot initiate positions. Any pre-existing positions are managed to their normal exits. Existing journal balances remain intact. Do not seed the paper accounts with historical backtest profits.
+The options ledger keeps its original version and growth key for compatibility. The unified mode runs the Growth book only. The comparison book cannot initiate positions. E4, BN-1 and Buffer evaluate the 14:54, 15:09 and 15:14 IST candles respectively. Each can enter only during the next minute. All four options strategies compete for the same entry premium ceiling (20% of realized equity, minimum ₹16,000 and maximum ₹85,000). Any pre-existing positions are managed to their normal exits. Existing journal balances remain intact. Do not seed the paper accounts with historical backtest profits.
 
 ## Schedule and recovery
 

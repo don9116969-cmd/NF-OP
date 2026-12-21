@@ -52,7 +52,7 @@ class Engine:
         self.state,self.store,self.send = state,store,send
         self.unified = state.get("mode")=="unified"
         self.books = ("growth",) if self.unified else BOOKS
-        self.signals = {354:"BN1"} if self.unified else gm.SIGNALS
+        self.signals = gm.SIGNALS
         self.depth = depth
         self.feed = Feed(api,depth)
         self.worker = ThreadPoolExecutor(1)
@@ -79,7 +79,7 @@ class Engine:
         return self.worker.submit(prepare)
 
     def open(self):
-        # Only manage already-open retired positions until their natural exit.
+        # Keep pre-existing shadow positions exit-only in unified mode.
         for key in BOOKS:
             for slot,p in list(self.state[key]["positions"].items()):
                 yield key,slot,p
@@ -251,7 +251,7 @@ class Engine:
 
     def enter(self,now):
         for s,(end,c,after) in list(self.offers.items()):
-            if self.unified and s not in ("BN1","NIFTY"):
+            if s not in gm.SLOTS or c.get("slot")!=s:
                 del self.offers[s]
                 continue
             if (now>=end+2*MIN or self.store.failed or self.paused or
