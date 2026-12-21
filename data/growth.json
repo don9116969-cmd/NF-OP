@@ -26,13 +26,19 @@
     "armed": false,
     "paused": false
   },
-  "seen": [],
-  "alerts": [
-    "2026-12-21pm"
+  "seen": [
+    "2026-12-21 12:29"
   ],
-  "audit": {},
+  "alerts": [
+    "2026-12-21pm",
+    "feedscanNIFTY2026-12-21"
+  ],
+  "audit": {
+    "2026-12-21 12:29": "no qualified setup",
+    "2026-12-21 12:59": "data error"
+  },
   "initial_start": "2026-12-21T12:13:02.367342",
-  "health": "2026-12-21 12:17 IST \u00b7 WS connected",
+  "health": "2026-12-21 13:00 IST \u00b7 WS connected",
   "telegram": {
     "polling": true,
     "delivered": true,
