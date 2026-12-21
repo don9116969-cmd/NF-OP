@@ -8,7 +8,7 @@
     "losses": 0,
     "until": "",
     "used": "",
-    "month": "",
+    "month": "2026-12",
     "total": 0.0,
     "armed": false,
     "paused": false
@@ -21,11 +21,16 @@
     "losses": 0,
     "until": "",
     "used": "",
-    "month": "",
+    "month": "2026-12",
     "total": 0.0,
     "armed": false,
     "paused": false
   },
   "seen": [],
-  "alerts": []
+  "alerts": [
+    "2026-12-21pm"
+  ],
+  "audit": {},
+  "initial_start": "2026-12-21T12:13:02.367342",
+  "health": "2026-12-21 12:13 IST \u00b7 REST fallback"
 }
