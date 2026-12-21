@@ -34,6 +34,7 @@ def run(session,unified=False):
     state["health"] = "Connecting"
     state.pop("entry_pause",None)
     state.pop("history_requests",None)
+    state["scan_errors"] = {k:v for k,v in state.get("scan_errors",{}).items() if k.startswith(str(day))}
     state.pop("f1",None)
     telegram = Telegram(lambda:copy.deepcopy(state))
     store = (CombinedStore if unified else Store)(telegram.send)

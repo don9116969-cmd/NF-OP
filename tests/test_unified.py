@@ -49,6 +49,16 @@ class UnifiedTests(unittest.TestCase):
         with patch("src.growth.engine.ist_now",return_value=now):
             self.engine.enter(now)
 
+    def test_late_buffer_result_never_enters(self):
+        end = self.now.replace(minute=14,second=0)
+        task = Mock()
+        task.result.return_value = {"token":"59924"}
+        self.engine.jobs["scan","Buffer",end] = task
+        self.engine.process(end+timedelta(minutes=2))
+        self.assertFalse(self.engine.offers)
+        self.assertEqual(self.state["audit"]["2026-12-21 15:14"],"paused or timed out")
+        self.depth.track_open.assert_not_called()
+
     def test_four_fills_share_one_account(self):
         for h,m,s,price,lot in [(10,0,"NIFTY",50,65),(14,55,"E4",100,30),
                                 (15,10,"BN1",160,30),(15,15,"Buffer",150,30)]:

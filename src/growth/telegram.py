@@ -108,7 +108,7 @@ def report(state,cmd,day):
     if cmd=="/health":
         return (f"📡 {' · '.join(health[:2])}\nF1 through {cursor} IST\n"
                 f"Rate limits this shift · {state.get('history_requests',{}).get('throttles',0)}\n"+
-                "\n".join(t[-5:]+"  "+r for t,r in sorted(audit.items())))
+                "\n".join(t[-5:]+"  "+r+(" · "+state.get("scan_errors",{}).get(t,"unknown") if r=="data error" else "") for t,r in sorted(audit.items())))
     rows = sorted(b["history"]+[dict(r,strategy="F1") for r in f["history"]],key=lambda r:r["exit"])
     if cmd in ("/trades","/journal"):
         return "📋 Recent exits\n"+("\n".join(

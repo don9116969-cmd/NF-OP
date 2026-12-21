@@ -50,6 +50,9 @@ class Feed:
         self.nifty_cache = {}
         self.chains = {}
         self.prefix = {}
+        self.anchors = {}
+        self.warm_attempt = {}
+        self.scan_request = None
         self.tape = Tape(depth,self.download) if isinstance(depth.minutes,StreamMinutes) else None
 
     def candles(self, token, start, end, exchange="NFO"):
@@ -92,7 +95,12 @@ class Feed:
         # contracts already have usable WebSocket bars.
         if deadline is None:
             deadline = time.monotonic()+2.5
-        result = history.read(self.fetch,payload,deadline=deadline,attempts=1)
+        try:
+            result = history.read(self.fetch,payload,deadline=deadline,attempts=1)
+        except Exception as exc:
+            # Never print broker exception bodies, headers or credentials.
+            print("[Candle failure]",exchange,token,start,end,type(exc).__name__)
+            raise
         if not result or not result.get("status"):
             raise ConnectionError("candle feed")
         bars = {}
@@ -122,7 +130,61 @@ class Feed:
                 finally:
                     self.deadline = None
                 return
+        if self.prepare_bank(now,end):
+            return
         self.tape.probe(now,held)
+
+    def prepare_bank(self,now,end):
+        """One bounded background read, well away from the next decision."""
+        chain = self.chains.get(False)
+        if not chain or not 331<=minute(now)<=358:
+            return False
+        bank = "99926009"
+        opening = now.replace(hour=9,minute=15,second=0,microsecond=0)
+        start = opening-timedelta(days=8)
+        prefix = self.prefix.get((bank,start))
+        if not prefix:
+            return False
+        self.tape.next_probe = time.monotonic()+15
+        self.deadline = time.monotonic()+1
+        try:
+            # Avoid backfilling the whole afternoon at the signal boundary.
+            if max(prefix)<end-3*MIN:
+                self.candles(bank,start,end,"NSE")
+                return True
+            center = self.tape.stream.center(bank,now) or prefix[max(prefix)][3]
+            atm = round(center/100)*100
+            target = opening+359*MIN
+            left,right = target-60*MIN,target-30*MIN
+            # Buffer's 14:14 and 14:44 quotes are immutable by now. Calibrate
+            # nearby wings for E4 as well, without predicting the final side.
+            for offset in sorted(range(-800,801,100),key=abs):
+                for side in ("PE","CE"):
+                    row = chain.get((atm+offset,side))
+                    if not row:
+                        continue
+                    token,lot = row[:2]
+                    if time.monotonic()<self.warm_attempt.get(token,0):
+                        continue
+                    if self.tape.stream.signal(token,end) and (abs(offset)>100 or (token,target) in self.anchors or
+                            (self.tape.stream.signal(token,left) and self.tape.stream.signal(token,right))):
+                        continue
+                    # Far strikes have no historical confirmation requirement.
+                    # Don't spend API calls on them without a usable WS overlap.
+                    if abs(offset)>100 and not self.tape.stream.overlap(token,end):
+                        continue
+                    self.warm_attempt[token] = time.monotonic()+1200
+                    self.tape.watch(token,lot)
+                    bars = self.tape.repair(token,left,end,"NFO",self.deadline)
+                    if all(t in bars and bars[t][4]>0 and bars[t][4].is_integer() for t in (left,right)):
+                        self.anchors[token,target] = {t:bars[t] for t in (left,right)}
+                    return True
+        except Exception as exc:
+            print("[Bank warmup deferred]",type(exc).__name__)
+            return True
+        finally:
+            self.deadline = None
+        return True
 
     def nifty(self,end):
         if end in self.nifty_cache:
@@ -140,8 +202,16 @@ class Feed:
         # Only this serial history worker owns the deadline. Never hold the
         # live exit monitor while waiting for a retry.
         self.deadline = time.monotonic() + (end+2*MIN-ist_now()).total_seconds()
+        self.scan_request = "spot"
         try:
-            return self._scan(end,slot)
+            candidate = self._scan(end,slot)
+            print("[Scan]",slot,end,candidate["symbol"] if candidate else "no setup",
+                  "remaining",round(self.deadline-time.monotonic(),2))
+            return candidate
+        except Exception as exc:
+            print("[Scan failure]",slot,end,self.scan_request,type(exc).__name__,
+                  "remaining",round(self.deadline-time.monotonic(),2))
+            raise
         finally:
             self.deadline = None
 
@@ -161,18 +231,25 @@ class Feed:
         if not chain:
             return
         cache = {}
-        def history(key):
+        def history(key,confirm=False):
             if key not in cache:
                 if self.expired(end):
                     raise TimeoutError("signal expired")
                 token = chain[key][0]
+                self.scan_request = (token,*key)
                 if self.tape:
                     self.tape.watch(token,chain[key][1])
                 else:
                     self.depth.subscribe([token])
-                rows = self.tape.buffer(token,end) if self.tape and slot=="Buffer" else None
+                rows = self.tape.buffer(token,end) if self.tape and confirm else None
+                anchors = self.anchors.get((token,end)) if confirm else None
+                if not rows and anchors:
+                    rows = {**anchors,**self.candles(token,end-4*MIN,end)}
                 if not rows:
-                    rows = self.candles(token,end-(60 if slot=="Buffer" else 4)*MIN,end)
+                    rows = self.candles(token,end-(60 if confirm else 4)*MIN,end)
+                if end not in rows:
+                    self.scan_request = (token,*key,"missing minute")
+                    raise ValueError("unconfirmed signal minute")
                 # Angel historical NFO volume is lots. Depth quantities already use units.
                 lot = chain[key][1]
                 if any(not r[4].is_integer() for r in rows.values()):
@@ -188,8 +265,13 @@ class Feed:
                 raise ValueError("missing BankNIFTY minutes")
             spot = bars[m][3]
             def quote(k,s,i):
-                r = history((k,s)).get(i)
-                return r[3] if r and r[4]>0 else 0
+                r = history((k,s),confirm=True).get(i)
+                if not r or r[4]<=0:
+                    # Never turn incomplete confirmation data into a negative signal.
+                    self.cache.pop(("NFO",chain[k,s][0],end-60*MIN,end),None)
+                    self.scan_request = (chain[k,s][0],k,s,i)
+                    raise ValueError("missing Buffer confirmation")
+                return r[3]
             side = gm.bank_signal(slot,bars,(max(r[1] for r in prev),min(r[2] for r in prev)),quote)
             if not side:
                 return
@@ -200,9 +282,6 @@ class Feed:
             for _,k in group:
                 token,lot,symbol,expiry = chain[k,side]
                 data = history((k,side))
-                if m not in data:
-                    # An absent near strike cannot be treated as unaffordable.
-                    raise ValueError("unconfirmed signal minute")
                 price,v = data[m][3:]
                 if gm.eligible(slot,price,v,lot):
                     liq = min(data[i][4] if i in data else 0 for i in range(m-4,m+1))

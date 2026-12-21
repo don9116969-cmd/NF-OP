@@ -106,6 +106,37 @@ class TestStreamRouting(unittest.TestCase):
                 self.assertEqual(result["slot"],slot)
         self.api.getCandleData.assert_not_called()
 
+    def test_bank_warmup_only_uses_completed_minutes(self):
+        opening = self.t.replace(hour=9,minute=15)
+        end = opening+329*MIN
+        target = opening+359*MIN
+        self.feed.chains[False] = {(62900,"PE"):("59936",30,"PE","2026-12-29")}
+        self.feed.prefix[BANK,opening-timedelta(days=8)] = {end:(62900.,62900.,62900.,62900.,0.)}
+        self.tape.repair = Mock(return_value={t:(100.,100.,100.,100.,4.) for t in (end-30*MIN,end)})
+        self.assertTrue(self.feed.prepare_bank(end+2*MIN,end))
+        self.assertEqual(set(self.feed.anchors["59936",target]),{end-30*MIN,end})
+        self.assertEqual(self.tape.repair.call_args.args[:3],("59936",end-30*MIN,end))
+        self.assertIsNone(self.feed.deadline)
+        self.feed.prepare_bank(end+2*MIN,end)
+        self.tape.repair.assert_called_once()
+
+    def test_bank_cold_retry_keeps_finished_strikes(self):
+        end = self.t.replace(hour=14,minute=54)
+        opening = end.replace(hour=9,minute=15)
+        prior = opening.replace(day=18)
+        self.feed.prefix[BANK,opening-timedelta(days=8)] = {
+            **{prior+i*MIN:(62000.,62000.,62000.,62000.,0.) for i in range(375)},
+            **{opening+i*MIN:(62000.,63000.,62000.,62000.+1000*i/339,0.) for i in range(340)}}
+        self.feed.chains[False] = {(63000,"CE"):("1",30,"atm","2026-12-29"),
+                                   (63100,"CE"):("2",30,"wing","2026-12-29")}
+        self.tape.read = Mock(side_effect=[{end:(300.,300.,300.,300.,1.)},HistoryThrottle(),
+                                           {end:(200.,200.,200.,200.,1.)}])
+        with patch("src.growth.feed.ist_now",return_value=end+MIN):
+            with self.assertRaises(HistoryThrottle):
+                self.feed.scan(end,"E4")
+            self.assertEqual(self.feed.scan(end,"E4")["token"],"2")
+        self.assertEqual([c.args[0] for c in self.tape.read.call_args_list],["1","2","2"])
+
     def test_f1_repair_missing_interior_minute_cannot_advance(self):
         self.tape.download = Mock(return_value={self.t:(1.,1.,1.,1.,0.)})
         with self.assertRaises(ConnectionError):

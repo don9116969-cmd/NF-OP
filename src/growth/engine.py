@@ -216,8 +216,10 @@ class Engine:
             try:
                 result = future.result()
             except Exception as exc:
-                self.retry[tag] = now+timedelta(seconds=4)
+                self.retry[tag] = now+timedelta(seconds=2 if kind=="scan" else 4)
                 if kind=="scan":
+                    print("[Decision retry]",token,stamp(t),type(exc).__name__,history.throttles)
+                    self.state.setdefault("scan_errors",{})[stamp(t)] = type(exc).__name__
                     self.audit(t,"data error")
                 if kind=="scan" and now>=t+2*MIN:
                     self.notify("expired"+stamp(t),f"{token} signal window missed · {stamp(t)} · history unavailable")
@@ -234,6 +236,10 @@ class Engine:
                 else:
                     self.retry[tag] = now+timedelta(seconds=4)
             else:
+                if now>=t+2*MIN:
+                    self.audit(t,"paused or timed out")
+                    self.notify("expired"+stamp(t),f"⚠️ {token} · scan finished too late · {t:%H:%M} IST")
+                    continue
                 self.state["seen"] = self.state["seen"][-59:]+[stamp(t)]
                 self.audit(t,"awaiting quote" if result else "no qualified setup")
                 if result:
