@@ -87,12 +87,13 @@ class Futures:
         self.boundary = None
         self.next_try = self.alert_retry = 0
         self.lagging = False
+        self.tape = None
 
     def cycle(self,day):
         api = self.trader.smart_api
-        spot = sync_and_update_candles(api,CANDLE_FILE,"99926000",refresh_overlap=True)
         with self.store.lock:
-            fut, contract = sync_futures_candles(api,day)
+            spot = sync_and_update_candles(api,CANDLE_FILE,"99926000",refresh_overlap=True,tape=self.tape)
+            fut, contract = sync_futures_candles(api,day,tape=self.tape)
             if not contract or fut.empty or spot.empty:
                 raise ConnectionError("missing F1 candles")
             now = ist_now()

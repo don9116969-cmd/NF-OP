@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 
-from .stream_minutes import SPOT, StreamMinutes
+from .stream_minutes import SPOT, INDICES, StreamMinutes
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -77,7 +77,11 @@ class MarketDepth:
         self.stop = threading.Event()
         self.connected = threading.Event()
         self.rest_at = 0.
+        self.rest_calls = self.rest_errors = 0
+        self.block_until = 0.
         self.socket = None
+        self.pending_full = None
+        self.waiting = {}
 
     def start(self, api_key, client, jwt, feed):
         headers = {"Authorization": jwt, "x-api-key": api_key, "x-client-code": client, "x-feed-token": feed}
@@ -196,9 +200,11 @@ class MarketDepth:
                     self.socket = ws
                     ws.settimeout(.25)
                     spot_request = json.dumps({"correlationID":"niftyspot","action":1,
-                                      "params":{"mode":1,"tokenList":[{"exchangeType":1,"tokens":[SPOT]}]}})
+                                      "params":{"mode":1,"tokenList":[{"exchangeType":1,"tokens":list(INDICES)}]}})
                     ws.send(spot_request)
-                    last_spot = last_book = time.monotonic()
+                    last_book = time.monotonic()
+                    last_spot = dict.fromkeys(INDICES,last_book)
+                    refreshed = set()
                     self.connected.set()
                     subscribed = set()
                     heartbeat = received = time.monotonic()
@@ -214,13 +220,18 @@ class MarketDepth:
                             subscribed.update(new)
                         # Pong or index traffic cannot establish that derivatives are flowing.
                         tick = time.monotonic()
-                        action = self.recovery_action(ist_now(),bool(subscribed),tick-last_spot,tick-last_book)
+                        action = self.recovery_action(ist_now(),bool(subscribed),tick-min(last_spot.values()),tick-last_book)
                         if action == "reconnect":
                             print("[PAPER] NFO depth stalled. Reconnecting.")
                             break
                         if action == "spot":
+                            silent = {k for k,v in last_spot.items() if tick-v>45}
+                            if silent & refreshed:
+                                print("[PAPER] Index still silent. Reconnecting.",sorted(silent))
+                                break
+                            refreshed.update(silent)
                             ws.send(spot_request)
-                            last_spot = tick
+                            last_spot = dict.fromkeys(INDICES,tick)
                             print("[PAPER] Refreshing silent spot subscription.")
                         if time.monotonic() - heartbeat >= 9:
                             ws.send("ping")
@@ -238,8 +249,9 @@ class MarketDepth:
                             try:
                                 accepted = self.minutes.packet(data,ist_now(),IST)
                                 if data[:2] == bytes((1,1)):
-                                    if accepted == SPOT:
-                                        last_spot = time.monotonic()
+                                    if accepted in INDICES:
+                                        last_spot[accepted] = time.monotonic()
+                                        refreshed.discard(accepted)
                                     continue
                                 quote = Depth.packet(data)
                                 quote.validate(ist_now())
@@ -260,20 +272,53 @@ class MarketDepth:
             finally:
                 with self.condition:
                     self.minutes.reset()
+                    self.latest.clear()
                     self.trades.clear()
                     self.boundaries.clear()
                 self.connected.clear()
                 self.socket = None
             self.stop.wait(3)
 
+    def live_quote(self, token, after):
+        """Never hold the stop monitor behind a blocked network request."""
+        quote = self.snapshot(token,after,fallback=False)
+        if quote:
+            self.waiting.pop(token,None)
+            return quote
+        now = time.monotonic()
+        if (now-self.waiting.setdefault(token,now)<.65 or
+                now<max(self.block_until,self.rest_at+1.05) or
+                (self.pending_full and self.pending_full.is_alive())):
+            return None
+        self.waiting.pop(token,None)
+
+        def recover():
+            try:
+                fallback = self.snapshot(token,after)
+                if not fallback or fallback.source=="WS":
+                    return
+                fallback.validate(ist_now())
+                with self.condition:
+                    old = self.latest.get(token)
+                    if not old or fallback.timestamp>old.timestamp:
+                        self.latest[token] = fallback
+                        if token in self.transfer:
+                            self.transfer[token].append((fallback.timestamp,fallback.bids[0][0]))
+            except Exception as exc:
+                print("[Depth] fallback deferred",type(exc).__name__)
+
+        self.pending_full = threading.Thread(target=recover,daemon=True,name="full-repair")
+        self.pending_full.start()
+        return None
+
     def snapshot(self, token, after, fallback=True):
         self.subscribe([token])
         with self.condition:
             def ready():
-                return token in self.latest and self.latest[token].timestamp >= after
-            if ready() or (fallback and self.condition.wait_for(ready, .65)):
+                return token in self.latest and self.latest[token].timestamp >= max(after,ist_now()-timedelta(seconds=2))
+            if ready() or (fallback and self.condition.wait_for(ready, .15)):
                 return self.latest[token]
-        if not fallback or time.monotonic() - self.rest_at < 1.05:
+        if not fallback or time.monotonic() < max(self.block_until,self.rest_at+1.05):
             return None
         self.rest_at = time.monotonic()
         # FULL data has whole-second timestamps. Request only after the next boundary.
@@ -281,7 +326,15 @@ class MarketDepth:
         if 0 < wait <= 1:
             time.sleep(wait)
         self.rest_at = time.monotonic()
-        response = self.fetch("FULL", {"NFO": [token]})
+        self.rest_calls += 1
+        try:
+            response = self.fetch("FULL", {"NFO": [token]})
+            if not response or response.get("status") is False:
+                raise ConnectionError("FULL unavailable")
+        except Exception:
+            self.rest_errors += 1
+            self.block_until = time.monotonic()+12
+            raise
         for row in (response.get("data") or {}).get("fetched", []):
             if str(row.get("symbolToken")) == token and row.get("exchange") == "NFO":
                 quote = Depth.full(row)

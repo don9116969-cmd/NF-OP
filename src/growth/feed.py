@@ -13,6 +13,8 @@ from src.utils.market_calendar import get_next_trading_day
 from . import model as gm
 from src.data.history_gate import history
 from .paper_depth import ist_now
+from .tape import Tape
+from .stream_minutes import StreamMinutes
 
 MIN = timedelta(minutes=1)
 
@@ -47,14 +49,50 @@ class Feed:
         self.cache = {}
         self.nifty_cache = {}
         self.chains = {}
+        self.prefix = {}
+        self.tape = Tape(depth,self.download) if isinstance(depth.minutes,StreamMinutes) else None
 
     def candles(self, token, start, end, exchange="NFO"):
         key = (exchange,token,start,end)
         if key in self.cache:
             return self.cache[key]
+        if self.tape:
+            if exchange=="NSE":
+                # Session prefixes are immutable. A late first scan or shift
+                # change needs a single backfill, then only the new tail.
+                prefix = self.prefix.setdefault((token,start),{})
+                left = max(prefix)+MIN if prefix else start
+                if left<=end:
+                    rows = self.tape.read(token,left,end,exchange,self.deadline)
+                    today = max(left,end.replace(hour=9,minute=15))
+                    if any(today+i*MIN not in rows for i in range(minute(end)-minute(today)+1)):
+                        raise ValueError("incomplete spot interval")
+                    if not prefix and (len(rows)<(3000 if token=="99926000" else 375)
+                                       or get_next_trading_day(max(t.date() for t in rows
+                                           if t.date()<end.date()))!=end.date()):
+                        raise ValueError("incomplete prior history")
+                    if not prefix:
+                        prior = max(t.date() for t in rows if t.date()<end.date())
+                        if sum(t.date()==prior for t in rows)!=375:
+                            raise ValueError("incomplete prior session")
+                    prefix.update(rows)
+                return {t:r for t,r in prefix.items() if t<=end}
+            ordered = self.tape.read(token,start,end,exchange,self.deadline)
+        else:
+            ordered = self.download(token,start,end,exchange,self.deadline)
+        if end in ordered and ordered[end][4]>0 and exchange=="NFO":
+            self.cache = {k:v for k,v in self.cache.items() if k[-1]>=end-MIN}
+            self.cache[key] = ordered
+        return ordered
+
+    def download(self, token, start, end, exchange, deadline):
         payload = dict(exchange=exchange,symboltoken=str(token),interval="ONE_MINUTE",
                        fromdate=start.strftime("%Y-%m-%d %H:%M"),todate=end.strftime("%Y-%m-%d %H:%M"))
-        result = history.read(self.fetch,payload,deadline=self.deadline)
+        # A cooldown must not park the serial option worker while healthy
+        # contracts already have usable WebSocket bars.
+        if deadline is None:
+            deadline = time.monotonic()+2.5
+        result = history.read(self.fetch,payload,deadline=deadline,attempts=1)
         if not result or not result.get("status"):
             raise ConnectionError("candle feed")
         bars = {}
@@ -65,13 +103,26 @@ class Feed:
                 if not all(map(isfinite,(o,h,l,c,v))) or t in bars or not 0<l<=min(o,c)<=max(o,c)<=h or not v>=0:
                     raise ValueError("invalid candle")
                 bars[t] = (o,h,l,c,v)
-        ordered = dict(sorted(bars.items()))
-        # Reuse confirmed exact windows across strike retries and both books.
-        # Never memoize a missing final candle.
-        if end in ordered and ordered[end][4]>0 and exchange=="NFO":
-            self.cache = {k:v for k,v in self.cache.items() if k[-1]>=end-MIN}
-            self.cache[key] = ordered
-        return ordered
+        return dict(sorted(bars.items()))
+
+    def prepare(self, now, held):
+        # Seed before the first signal of each shift. Never use a forming bar.
+        end = now.replace(second=0,microsecond=0)-2*MIN
+        for token,days in (("99926000",25),("99926009",8)):
+            if minute(end)<0 or (days==8 and (now.hour<13 or not self.chains.get(False))):
+                continue
+            start = end.replace(hour=9,minute=15)-timedelta(days=days)
+            if not self.prefix.get((token,start)):
+                self.tape.next_probe = time.monotonic()+60
+                self.deadline = time.monotonic()+1
+                try:
+                    self.candles(token,start,end,"NSE")
+                except Exception as exc:
+                    print("Prefix deferred",token,type(exc).__name__)
+                finally:
+                    self.deadline = None
+                return
+        self.tape.probe(now,held)
 
     def nifty(self,end):
         if end in self.nifty_cache:
@@ -112,8 +163,13 @@ class Feed:
                 if ist_now()>=end+2*MIN:
                     raise TimeoutError("signal expired")
                 token = chain[key][0]
-                self.depth.subscribe([token])
-                rows = self.candles(token,end-(60 if slot=="Buffer" else 4)*MIN,end)
+                if self.tape:
+                    self.tape.watch(token,chain[key][1])
+                else:
+                    self.depth.subscribe([token])
+                rows = self.tape.buffer(token,end) if self.tape and slot=="Buffer" else None
+                if not rows:
+                    rows = self.candles(token,end-(60 if slot=="Buffer" else 4)*MIN,end)
                 # Angel historical NFO volume is lots. Depth quantities already use units.
                 lot = chain[key][1]
                 if any(not r[4].is_integer() for r in rows.values()):

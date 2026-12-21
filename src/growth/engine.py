@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timedelta
 import os
+import time
 
 from . import model as gm
 from .feed import Feed,minute,MIN,universe
@@ -67,6 +68,8 @@ class Engine:
         self.heartbeat = ""
         for _,_,p in self.open():
             depth.track_open(p["token"])
+            if self.feed.tape:
+                self.feed.tape.watch(p["token"],p["lot"])
 
     def warm(self,day):
         # Preload instruments outside the decision minute. Retry on demand.
@@ -76,6 +79,13 @@ class Engine:
                     self.feed.chains[nifty] = universe(day,nifty)
                 except Exception as exc:
                     print("Master unavailable",type(exc).__name__)
+            if self.unified and self.feed.tape:
+                from src.data.real_option_feed import get_active_futures_contract
+                try:
+                    contract = get_active_futures_contract(day,"NIFTY")
+                    self.feed.tape.watch(contract["token"],contract["lotsize"])
+                except Exception as exc:
+                    print("Futures preload deferred",type(exc).__name__)
         return self.worker.submit(prepare)
 
     def open(self):
@@ -107,6 +117,8 @@ class Engine:
 
     def snapshot(self,token,after):
         try:
+            if self.feed.tape:
+                return self.depth.live_quote(token,after)
             return self.depth.snapshot(token,after)
         except Exception as exc:
             # A throttled fallback is an unavailable quote. Keep pending exits.
@@ -232,6 +244,13 @@ class Engine:
                 self.store.save(self.state,False)
         if now.second<1 or minute(end)<0:
             return
+        s = self.signals.get(minute(end))
+        if end.minute in (29,59) and minute(end)<285:
+            s = "NIFTY"
+        if s and stamp(end) not in self.state["seen"]:
+            tag = ("scan",s,end)
+            if tag not in self.jobs and self.retry.get(tag,now)<=now:
+                self.jobs[tag] = self.worker.submit(self.feed.scan,end,s)
         for key,slot,p in self.open():
             token = p["token"]
             tag = ("bars",token,end)
@@ -241,13 +260,6 @@ class Engine:
             start = datetime.fromisoformat(p["last"])+MIN if p["last"] else datetime.fromisoformat(p["entry"])
             if start<=end:
                 self.jobs[tag] = self.worker.submit(self.feed.completed,token,start,end,slot=="NIFTY")
-        s = self.signals.get(minute(end))
-        if end.minute in (29,59) and minute(end)<285:
-            s = "NIFTY"
-        if s and stamp(end) not in self.state["seen"]:
-            tag = ("scan",s,end)
-            if tag not in self.jobs and self.retry.get(tag,now)<=now:
-                self.jobs[tag] = self.worker.submit(self.feed.scan,end,s)
 
     def enter(self,now):
         for s,(end,c,after) in list(self.offers.items()):
@@ -291,9 +303,34 @@ class Engine:
 
     def step(self,now):
         day = str(now.date())
+        tape = self.feed.tape
+        if tape and 0<=minute(now)<375 and getattr(self,"grid_check",None)!=stamp(now):
+            if 3<=now.second<=55:
+                tape.warm_grid(self.feed.chains,now)
+                self.grid_check = stamp(now)
         if self.heartbeat!=stamp(now):
             self.heartbeat = stamp(now)
             self.state["health"] = f"{self.heartbeat} IST · "+("WS connected" if self.depth.connected.is_set() else "REST fallback")
+            if tape:
+                start = now.replace(hour=9,minute=15,second=0,microsecond=0)
+                missed = []
+                for i in (*range(14,285,30),*self.signals):
+                    t = stamp(start+i*MIN)
+                    if now>=start+(i+2)*MIN and t not in self.state["audit"]:
+                        self.state["audit"][t] = "missed"
+                        missed.append(t[-5:])
+                if missed:
+                    self.notify("gap"+stamp(now),"No recorded decision · "+", ".join(missed)+" IST · no late entries")
+                for t,result in list(self.state["audit"].items()):
+                    if result=="data error" and now>=datetime.fromisoformat(t)+2*MIN:
+                        self.notify("expired"+t,f"Unresolved decision · {t} IST · data unavailable")
+                summary = tape.stream.summary()
+                counts = dict(tape.stats)
+                self.state["feed"] = dict(summary,**counts,full=self.depth.rest_calls,errors=self.depth.rest_errors)
+                self.state["health"] += (f" · WS reads Nifty {counts.get('ws_99926000',0)} / Bank {counts.get('ws_99926009',0)}"
+                    f" / derivatives {counts.get('ws_nfo',0)} · repairs {counts.get('repairs',0)}"
+                    f" · reconnects {summary['reconnects']} · FULL errors {self.depth.rest_errors}")
+                print("[Feed]",self.state["feed"],"throttles",history.throttles)
             for key in self.books:
                 gm.month(self.state[key],day)
             self.state["history_requests"] = dict(reads=history.calls, throttles=history.throttles)
@@ -311,6 +348,11 @@ class Engine:
                     self.enter(ist_now())
                 except (ValueError,TimeoutError,ConnectionError,RuntimeError) as exc:
                     self.notify("buy"+day,"Waiting for valid depth · "+type(exc).__name__)
+
+        if (tape and 0<=minute(now)<375 and not self.jobs and not self.offers
+                and 15<=now.second<=35 and not history.streak and now.minute%5
+                and (not hasattr(self,"probe") or self.probe.done()) and tape.next_probe<=time.monotonic()):
+            self.probe = self.worker.submit(self.feed.prepare,now,[p["token"] for _,_,p in self.open()])
 
     def summaries(self,day):
         nxt = get_next_trading_day(day)

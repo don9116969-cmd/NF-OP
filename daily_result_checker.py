@@ -81,6 +81,7 @@ def sync_and_update_candles(
     instrument_name: str = None,
     lookback_days: int = 5,
     refresh_overlap: bool = False,
+    tape=None,
 ) -> pd.DataFrame:
     os.makedirs(os.path.dirname(local_file), exist_ok=True)
     df_existing = pd.DataFrame()
@@ -103,7 +104,7 @@ def sync_and_update_candles(
         from_dt = now - datetime.timedelta(days=lookback_days)
     else:
         # Re-read the prior decision interval to repair incomplete overlap bars.
-        from_dt = last_dt - datetime.timedelta(minutes=15 if refresh_overlap else 0)
+        from_dt = last_dt - datetime.timedelta(minutes=15 if refresh_overlap and tape is None else 0)
 
     if api and (now - last_dt if last_dt is not None else datetime.timedelta(days=1)) >= datetime.timedelta(minutes=1):
         label = instrument_name or ("BankNIFTY" if symbol_token == "99926009" else "NIFTY 50")
@@ -121,10 +122,11 @@ def sync_and_update_candles(
         print(f"[AUTO-SYNC] Checking Angel One for new {label} candles from {from_dt.strftime('%Y-%m-%d %H:%M')} to {to_str}...")
         for c_from, c_to in chunks:
             try:
-                res = history.read(api.getCandleData, {
+                params = {
                     "exchange": exchange, "symboltoken": str(symbol_token),
                     "interval": "ONE_MINUTE", "fromdate": c_from, "todate": c_to
-                }, attempts=3)
+                }
+                res = tape.f1(params) if tape else history.read(api.getCandleData,params,attempts=3)
             except Exception as exc:
                 print(f"[WARN] {label} sync deferred ({type(exc).__name__}). Cached through {last_dt}.")
                 return df_existing
@@ -163,6 +165,7 @@ def sync_futures_candles(
     target_date: datetime.date = None,
     local_file: str = FUTURES_CANDLE_FILE,
     exclude_expiry_today: bool = False,
+    tape=None,
 ) -> tuple[pd.DataFrame, dict]:
     """
     Resolves active front-month NIFTY FUTIDX contract and keeps `data/nifty_fut_1min_real.csv`
@@ -196,7 +199,9 @@ def sync_futures_candles(
                            expiry_date=str(contract["expiry_date"]))
             save_futures_state(f_state)
         else:
-            df_fut = sync_and_update_candles(api, local_file=local_file, **kwargs)
+            if tape:
+                tape.watch(contract["token"],contract["lotsize"])
+            df_fut = sync_and_update_candles(api, local_file=local_file, tape=tape, **kwargs)
         return df_fut, contract
 
     if not contract or contract["symbol"] != f_state.get("active_symbol"):

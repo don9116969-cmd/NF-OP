@@ -58,6 +58,8 @@ def run(session,unified=False):
             if state["shadow"]["positions"]:
                 telegram.send("Existing shadow holdings are exit-only until flat.")
         engine = Engine(state,store,telegram.send,api,depth)
+        if futures:
+            futures.tape = engine.feed.tape
         warm = engine.warm(day)
         if first_start:
             state["initial_start"] = now.isoformat()

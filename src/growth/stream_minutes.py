@@ -5,6 +5,8 @@ from threading import Lock
 import struct
 
 SPOT = "99926000"
+BANK = "99926009"
+INDICES = (SPOT, BANK)
 MIN = timedelta(minutes=1)
 
 
@@ -30,8 +32,8 @@ class StreamMinutes:
         if len(raw) < 51:
             return
         token = raw[2:27].split(b"\0",1)[0].decode("ascii")
-        index = raw[:2] == bytes((1,1)) and token == SPOT
-        if not index and (raw[:2] != bytes((3,2)) or len(raw) < 347 or token == SPOT):
+        index = raw[:2] == bytes((1,1)) and token in INDICES
+        if not index and (raw[:2] != bytes((3,2)) or len(raw) < 347 or token in INDICES):
             return
         def stamp(n):
             return datetime.fromtimestamp(n/1000 if n > 10**11 else n,tz).replace(tzinfo=None)
@@ -50,7 +52,7 @@ class StreamMinutes:
 
     def observe(self, token, ts, price, total, trade, oi):
         minute = ts.replace(second=0,microsecond=0)
-        index = token == SPOT
+        index = token in INDICES
         if price <= 0 or total < 0 or trade > ts:
             return
         with self.lock:
@@ -67,6 +69,8 @@ class StreamMinutes:
                 if prev and not gap and not late and prev["valid"] and prev["prices"] and prev["minute"]+MIN == minute:
                     volume = prev["total"]-prev["base"]
                     if index or volume > 0:
+                        if index and token not in self.rejected:
+                            self.scale[token] = 1  # indices have no volume conversion
                         self.closed[token][prev["minute"]] = (*prev["prices"],volume,prev["oi"])
                         kind = "spot" if index else "option"
                         self.stats[kind] += 1
@@ -94,7 +98,7 @@ class StreamMinutes:
                 bar = self.closed.get(token,{}).get(ts)
                 if not bar:
                     continue
-                factor = 1 if token == SPOT else next(
+                factor = 1 if token in INDICES else next(
                     (x for x in (1,lot) if volume > 0 and bar[4]*x == volume),None)
                 # Snapshots can miss extremes. A range disagreement is reported
                 # separately and the historical prefix replaces the sampled bar.
@@ -109,6 +113,25 @@ class StreamMinutes:
                 self.rejected.discard(token)
                 self.stats["verified"] += 1
                 return
+
+    def current_bar(self, token, minute):
+        """Partial candle for F1 opening price only. Never used for signals."""
+        with self.lock:
+            row = self.current.get(token)
+            if (not row or not row["valid"] or row["minute"] != minute
+                    or not row["prices"] or token not in self.scale):
+                return None
+            return (*row["prices"], (row["total"]-row["base"])*self.scale[token])
+
+    def center(self, token, now):
+        with self.lock:
+            row = self.current.get(token)
+            if row and row["prices"] and 0 <= (now-row["stamp"]).total_seconds() <= 5:
+                return row["prices"][3]
+
+    def overlap(self, token, before):
+        with self.lock:
+            return next((t for t in reversed(self.closed.get(token,{})) if t<=before), None)
 
     def lookup(self, token, start, end):
         with self.lock:
@@ -131,6 +154,6 @@ class StreamMinutes:
 
     def summary(self):
         with self.lock:
-            return dict(self.stats,calibrated=len(self.scale),spot_ready=SPOT in self.scale,
+            return dict(self.stats,calibrated=len(self.scale),spot_ready=SPOT in self.scale,bank_ready=BANK in self.scale,
                         last={k:v.strftime("%H:%M") for k,v in self.latest_minute.items()},
                         reconnects=self.generation)
