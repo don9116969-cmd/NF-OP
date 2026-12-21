@@ -44,3 +44,30 @@ class WatchTests(unittest.TestCase):
         with patch.object(watch,"DAYS",()),patch.object(watch,"notify") as send:
             watch.main()
             send.assert_not_called()
+
+    def test_retry_only_unconfirmed_reports(self):
+        import os
+        saved={"day":watch.DAYS[0],"accepted":True,"report":"audit"}
+        with patch.dict(os.environ,MODE="close"),patch.object(watch,"dt",wraps=dt) as clock, \
+                patch.object(watch,"previous_report",return_value=saved),patch.object(watch,"deliver") as deliver:
+            clock.datetime.now.return_value=dt.datetime(2026,12,22,18,20,tzinfo=watch.IST)
+            clock.time=dt.time
+            watch.main()
+            deliver.assert_not_called()
+            saved["accepted"]=False
+            watch.main()
+            deliver.assert_called_once_with(saved)
+
+    def test_record_only_after_telegram_acceptance(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"audit.json"
+            with patch.object(watch,"Path",return_value=path),patch.object(watch,"notify",side_effect=[RuntimeError(),None]):
+                record=dict(report="audit",day=watch.DAYS[0])
+                with self.assertRaises(RuntimeError):
+                    watch.deliver(record)
+                self.assertFalse(json.loads(path.read_text())["accepted"])
+                watch.deliver(record)
+                self.assertTrue(json.loads(path.read_text())["accepted"])

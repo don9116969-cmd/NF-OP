@@ -5,13 +5,22 @@ on:
     - cron: '55 3 22-24,28 12 *'
     - cron: '7 10 22-24,28 12 *'
     - cron: '50 10 22-24,28 12 *'
+    - cron: '50 12 22-24,28 12 *'
   workflow_dispatch:
+    inputs:
+      confirm_telegram:
+        description: Send the monitoring schedule to the configured Telegram chat
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
 jobs:
   check:
     if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: paper-audit-${{ (github.event.schedule == '50 10 22-24,28 12 *' || github.event.schedule == '50 12 22-24,28 12 *') && 'reports' || github.run_id }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
@@ -24,6 +33,7 @@ jobs:
             2026-12-22|2026-12-23|2026-12-24|2026-12-28) mode=watch ;;
           esac
           if [ "$mode" = watch ] && [ "$SCHEDULE" = "50 10 22-24,28 12 *" ]; then mode=close; fi
+          if [ "$mode" = watch ] && [ "$SCHEDULE" = "50 12 22-24,28 12 *" ]; then mode=close; fi
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then mode=test; fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
@@ -59,6 +69,16 @@ jobs:
           PY
       - if: steps.mode.outputs.mode == 'watch'
         run: pip install requests
+      - name: Confirm paper monitoring schedule on Telegram
+        if: steps.mode.outputs.mode == 'test' && inputs.confirm_telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python - <<'PY'
+          from src.growth.watch import notify
+          notify("NF-OP · Paper monitoring active on GitHub Actions\n22, 23, 24 and 28 December 2026 IST\nIntraday alerts for problems. Daily report scheduled for 4:20 PM, delivery recheck at 6:20 PM. Final review on 28 December. Local monitoring paused.")
+          PY
       - name: Read paper checkpoints
         if: steps.mode.outputs.mode == 'watch'
         env:
@@ -81,7 +101,7 @@ jobs:
           echo "DAY=$(TZ=Asia/Kolkata date +%F)" >> "$GITHUB_ENV"
           python -m src.growth.watch
       - uses: actions/upload-artifact@v4
-        if: always() && steps.mode.outputs.mode == 'close'
+        if: always() && steps.mode.outputs.mode == 'close' && hashFiles('audit.json') != ''
         with:
           name: nfop-audit-${{ env.DAY }}
           path: audit.json

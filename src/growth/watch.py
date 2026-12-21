@@ -116,6 +116,35 @@ def logs(day):
     return evidence,issues,active or any(r["status"]!="completed" for r in runs)
 
 
+def previous_report(day):
+    """Accept only this scheduled workflow's main-branch reports."""
+    runs=api(f"actions/workflows/paper_audit.yml/runs?branch=main&event=schedule&created={day}&per_page=100")
+    valid={r["id"] for r in runs["workflow_runs"] if r["head_branch"]=="main"
+           and r["head_repository"]["full_name"]==os.environ["GITHUB_REPOSITORY"]}
+    items=api(f"actions/artifacts?name=nfop-audit-{day}&per_page=100")["artifacts"]
+    pending=None
+    for item in items:
+        if item["expired"] or item["workflow_run"]["id"] not in valid:
+            continue
+        with zipfile.ZipFile(io.BytesIO(api(f"actions/artifacts/{item['id']}/zip",True))) as z:
+            saved=json.loads(z.read("audit.json"))
+        if saved["day"]==day and saved.get("report"):
+            if saved.get("accepted"):
+                return saved
+            pending=saved
+    return pending
+
+
+def deliver(record):
+    path=Path("audit.json")
+    record["accepted"]=False
+    path.write_text(json.dumps(record,indent=2))
+    notify(record["report"])
+    record["accepted"]=True
+    path.write_text(json.dumps(record,indent=2))
+    print("Telegram accepted paper report",record["day"])
+
+
 def earlier():
     artifacts=api("actions/artifacts?per_page=100")["artifacts"]
     lines=[]
@@ -151,6 +180,17 @@ def main():
         return
     if now.time()<dt.time(16):
         raise RuntimeError("Too early for closing audit")
+    try:
+        saved=previous_report(day)
+    except Exception as exc:
+        print("Prior delivery check unavailable",type(exc).__name__)
+        saved=None
+    if saved:
+        if saved.get("accepted"):
+            print("Telegram already accepted this report",day)
+        else:
+            deliver(saved)
+        return
     issues=health(state,now.replace(hour=15,minute=35))
     rows=[]
     checks=[]
@@ -183,11 +223,11 @@ def main():
         except Exception:
             lines.append("Earlier summaries unavailable. See daily artifacts.")
     report="\n".join(lines)
-    Path("audit.json").write_text(json.dumps(dict(day=day,summary=summary,checks=checks,issues=issues,jobs=rows),indent=2))
+
     print(report)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
         f.write(report.replace("\n","  \n"))
-    notify(report)
+    deliver(dict(day=day,summary=summary,checks=checks,issues=issues,jobs=rows,report=report))
 
 
 if __name__=="__main__":
