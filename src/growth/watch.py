@@ -139,7 +139,7 @@ def deliver(record):
     path=Path("audit.json")
     record["accepted"]=False
     path.write_text(json.dumps(record,indent=2))
-    notify(record["report"])
+    notify(record.get("brief") or record["report"])
     record["accepted"]=True
     path.write_text(json.dumps(record,indent=2))
     print("Telegram accepted paper report",record["day"])
@@ -223,11 +223,20 @@ def main():
         except Exception:
             lines.append("Earlier summaries unavailable. See daily artifacts.")
     report="\n".join(lines)
+    status = f"⚠️ {len(issues)} flags" if issues else "✅ No flags"
+    replies = f"{totals['accepted']}/{totals['commands']}" if totals["commands"] else "none requested"
+    brief = [f"📝 Paper audit · {day} · {status}",
+             f"🔎 Strategies checked {len(checks)}/5 · Rate limits {totals['throttles']}",
+             f"💬 Replies accepted · {replies}",*issues]
+    if "Session review" in lines:
+        brief.extend(lines[lines.index("Session review"):])
+    brief.append("Full replay in Actions · order book unverified")
+
 
     print(report)
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
         f.write(report.replace("\n","  \n"))
-    deliver(dict(day=day,summary=summary,checks=checks,issues=issues,jobs=rows,report=report))
+    deliver(dict(day=day,brief="\n".join(brief),summary=summary,checks=checks,issues=issues,jobs=rows,report=report))
 
 
 if __name__=="__main__":

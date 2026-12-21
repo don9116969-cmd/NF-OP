@@ -78,6 +78,20 @@ class UnifiedTests(unittest.TestCase):
         self.assertEqual(self.state["f1"]["balance"],348776.03)
         self.assertEqual(self.state["growth"]["balance"],75000)
 
+    def test_reply_buttons(self):
+        from src.growth.telegram import command,keyboard
+        self.assertEqual(command("📊 Live Status & PnL"),"/status")
+        self.assertEqual(command("/positions@nfop"),"/positions")
+        self.assertIsNone(command("hello"))
+        for row in keyboard()["keyboard"]:
+            for label in row:
+                self.assertTrue(command(label))
+        self.state["f1"]["position"].update(mark=25600,lot_size=65,asof="15:05")
+        text=report(self.state,"/status",self.now.date())
+        self.assertIn("+1,794.00",text)
+        self.assertIn("15:05",text)
+        self.assertIn("0 exits",text)
+
     def test_dashboard(self):
         for cmd in ("/status","/positions","/portfolio","/today","/weekly","/monthly","/strategies"):
             text=report(self.state,cmd,self.now.date())
@@ -143,5 +157,29 @@ class UnifiedTests(unittest.TestCase):
                 self.assertEqual(load()["mode"],"unified")
                 files=git("--git-dir=remote.git","ls-tree","--name-only","-r","main").decode()
                 self.assertEqual(set(files.splitlines()),{"data/growth.json","data/futures_state.json"})
+                def peer(name,content):
+                    Path(name).write_text(content)
+                    git("add",name)
+                    git("commit","-m","peer")
+                    git("push","origin","HEAD:main")
+                git("clone","-b","main","remote.git","peer")
+                os.chdir("peer")
+                git("config","user.name","peer")
+                git("config","user.email","peer@example.invalid")
+                peer("code.txt","upgrade")
+                os.chdir(tmp)
+                for i in (2,3):
+                    Path("data/futures_state.json").write_text(str(i))
+                    store.sync()
+                    self.assertFalse(Path("code.txt").exists())
+                    self.assertEqual(git("--git-dir=remote.git","show","main:code.txt"),b"upgrade")
+                    self.assertEqual(git("--git-dir=remote.git","show","main:data/futures_state.json"),str(i).encode())
+                os.chdir("peer")
+                git("pull","--ff-only")
+                peer("data/futures_state.json","other")
+                os.chdir(tmp)
+                Path("data/futures_state.json").write_text("4")
+                with self.assertRaisesRegex(RuntimeError,"Another writer"):
+                    store.sync()
             finally:
                 os.chdir(here)

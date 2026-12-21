@@ -94,6 +94,9 @@ def normalize_contract_key(ce_str: str = "", pe_str: str = "", strike: str = "",
 
 def get_main_keyboard_markup() -> dict:
     """Returns the persistent interactive Reply Keyboard with 1-tap buttons."""
+    if os.getenv("NFOP_UNIFIED")=="1":
+        from src.growth.telegram import keyboard
+        return keyboard()
     return {
         "keyboard": [
             [{"text": "📊 Live Status & PnL"}, {"text": "📜 Today's Trades"}],
@@ -488,6 +491,9 @@ def send_futures_entry_alert(
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"💰 *Est. Margin:* *₹{margin_cost:,.0f}* (Pool: ₹{pool_capital:,.0f})\n"
     )
+    if os.getenv("NFOP_UNIFIED")=="1":
+        msg = (f"{emoji} *F1 · {dir_u} · PAPER* · {time_str} IST\n"
+               f"{symbol} ×{lots} @ ₹{entry_p:,.2f}\nSpot stop ₹{sl_p:,.2f}")
     if not alert_key:
         t_part = extract_time_hhmm(time_str)
         alert_key = f"FUTENTRY:{norm_date}:F1:{dir_u}:{normalize_contract_key(strike=symbol)}:{t_part}"
@@ -538,6 +544,9 @@ def send_futures_exit_alert(
         f"💎 *NET REALIZED PnL:* *{n_str}*\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
     )
+    if os.getenv("NFOP_UNIFIED")=="1":
+        msg = (f"{p_emoji} *F1 · CLOSED · PAPER* · {time_str} IST\n"
+               f"{symbol} · ₹{entry_p:,.2f} → ₹{exit_p:,.2f}\nNet {n_str} · {exit_reason}")
     if not alert_key:
         t_part = extract_time_hhmm(time_str)
         e_part = extract_time_hhmm(entry_time)

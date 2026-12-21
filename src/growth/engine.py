@@ -178,10 +178,8 @@ class Engine:
             gm.settle(b,slot,stamp(ist_now()),xp,p["pending"])
             self.store.save(self.state)
             if key=="growth":
-                self.send(f"SELL · {p['reason']} · {p['symbol']} ×{p['lots']}\n"
-                          f"₹{p['ep']:.2f} → ₹{xp:.2f} · fees ₹{p['fees']:.2f} · net ₹{p['net']:+,.2f}\n"
-                          f"MFE {p['peak']:.1%} · MAE {p['mae']:.1%} · vs trigger {p['exit_slip']:+.2%} "
-                          f"(model +0.50%)\nBalance ₹{b['balance']:,.2f}")
+                self.send(f"🏁 {slot} · {p['reason']} · net ₹{p['net']:+,.2f}\n"
+                          f"{p['symbol']} ×{p['lots']} · ₹{p['ep']:.2f} → ₹{xp:.2f}")
 
     def apply(self,token,rows,crosses):
         for key,slot,p in self.open():
@@ -226,7 +224,7 @@ class Engine:
                     continue
                 if now.second<12:
                     continue
-                self.notify("feed"+kind+token+str(now.date()),f"{kind} {token} · data unavailable ({type(exc).__name__}). Retrying within window.")
+                self.notify("feed"+kind+token+str(now.date()),f"⏳ {token} · data delayed, retrying")
                 continue
             if kind=="bars":
                 rows,crosses = result
@@ -284,7 +282,8 @@ class Engine:
             if now>=end+2*MIN:
                 continue
             del self.offers[s]
-            self.audit(end,"blocked by limits or depth")
+            filled = False
+            reason = "already traded today"
             for key in self.books:
                 b = self.state[key]
                 if any(r["strategy"]==s and (r["entry"][:10]==str(now.date()) or r["exit"]>=stamp(now)) for r in b["history"]):
@@ -293,13 +292,27 @@ class Engine:
                 if p:
                     p["delay"] = (now-end-MIN).total_seconds()
                     if key=="growth":
+                        filled = True
                         self.audit(end,"filled "+q.source)
                     self.store.save(self.state)
                     if key=="growth":
-                        self.send("BUY · "+describe(p)+f"\n{q.source} · {p['delay']:.2f}s after boundary · "
-                                  f"vs signal close {p['entry_slip']:+.2%} (model +0.50% vs open)")
+                        self.send("🟢 BUY · "+describe(p))
                 elif key=="growth":
-                    self.send(f"Skipped {s} · limits, position, breaker or insufficient depth")
+                    debit = sweep(q.asks,c["lot"])
+                    if s in b["positions"]:
+                        reason = "position already open"
+                    elif not gm.allowed(b,s,str(now.date())):
+                        reason = "strategy paused or daily limit reached"
+                    elif not debit:
+                        reason = "too few units offered for one lot"
+                    elif debit>gm.LIMIT[s]:
+                        reason = f"one lot ₹{debit:,.2f} exceeds ₹{gm.LIMIT[s]:,}"
+                    else:
+                        reason = "insufficient free cash or premium allowance"
+            if filled:
+                continue
+            self.audit(end,"blocked · "+reason)
+            self.send(f"⏭ {s} · {now:%H:%M} IST\n{reason}")
 
     def step(self,now):
         day = str(now.date())
@@ -310,6 +323,7 @@ class Engine:
                 self.grid_check = stamp(now)
         if self.heartbeat!=stamp(now):
             self.heartbeat = stamp(now)
+            self.state["entry_pause"] = self.paused or bool(self.store.failed)
             self.state["health"] = f"{self.heartbeat} IST · "+("WS connected" if self.depth.connected.is_set() else "REST fallback")
             if tape:
                 start = now.replace(hour=9,minute=15,second=0,microsecond=0)
@@ -362,12 +376,22 @@ class Engine:
         gaps = [t[-5:] for t,r in zip(expected,reasons) if r in ("missed","data error","awaiting quote","paused or timed out")]
         fills = [p for p in self.state["growth"]["history"]+list(self.state["growth"]["positions"].values())
                  if p["entry"][:10]==str(day) and "open_slip" in p]
+        if self.unified:
+            coverage = f"Options checks · {len(expected)-len(gaps)}/{len(expected)}"
+            if gaps:
+                coverage += "\n⚠️ Unresolved · "+", ".join(gaps)+" IST"
+            self.notify("coverage"+str(day),report(self.state,"/today",day)+"\n"+coverage)
+            if nxt.isocalendar()[:2]!=day.isocalendar()[:2]:
+                self.notify(str(day)+"/weekly",report(self.state,"/weekly",day))
+            if nxt.month!=day.month:
+                self.notify(str(day)+"/monthly",report(self.state,"/monthly",day))
+            return
         if fills:
             self.notify("slip"+str(day),f"Entry cost vs minute open · {len(fills)} observed · "
                         f"{sum(p['open_slip'] for p in fills)/len(fills):+.2%} · model +0.50%")
         self.notify("coverage"+str(day),f"Decision coverage {len(expected)-len(gaps)}/{len(expected)} · "
                     f"gaps {', '.join(gaps) or 'none'} · WS {self.depth.minutes.summary()['reconnects']} reconnects this shift")
-        commands = ["/today","/strategies"] if self.unified else ["/today","/strategies","/shadow"]
+        commands = ["/today","/strategies","/shadow"]
         if nxt.isocalendar()[:2]!=day.isocalendar()[:2]:
             commands.append("/weekly")
         if nxt.month!=day.month:

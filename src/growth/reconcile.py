@@ -68,8 +68,12 @@ def futures(feed,prior,cursor,issues):
     start=feed.opening
     end=start+350*MIN
     spot=feed.candles("99926000",start-25*dt.timedelta(days=1),end,"NSE")
-    fut=feed.candles(str(contract["token"]),start,end)
-    if not cursor.get("last_1m_bar") or len(fut)!=351 or len(spot)<3000 or (prior and prior["symbol"]!=contract["symbol"]):
+    if not cursor.get("last_1m_bar"):
+        raise ValueError("missing F1 cursor")
+    # The 15:05 checkpoint leaves four prior-session boundaries to replay.
+    left=min(start,dt.datetime.fromisoformat(cursor["last_1m_bar"])+MIN)
+    fut=feed.candles(str(contract["token"]),left,end)
+    if sum(t>=start for t in fut)!=351 or len(spot)<3000 or (prior and prior["symbol"]!=contract["symbol"]):
         raise ValueError("F1 data or roll")
     def frame(rows):
         return pd.DataFrame([(t,*r) for t,r in rows.items()],
@@ -175,7 +179,7 @@ def replay(day,state,checks,issues):
                 elif result.startswith("filled"):
                     issues.append(slot+" fill missing from ledger")
                 elif candidate:
-                    if result=="blocked by limits or depth":
+                    if result=="blocked by limits or depth" or result.startswith("blocked · "):
                         blocks+=1
                     else:
                         issues.append(f"{slot} {stamp[-5:]} candidate without fill · {result}")

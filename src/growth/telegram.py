@@ -14,11 +14,36 @@ from . import model as gm
 from .paper_depth import ist_now
 
 MENU = ("/status /portfolio /positions /today /weekly /monthly /strategies "
-        "/equity /risk /trades /stats /shadow /futures /help")
-HEADER = "PAPER · NF-OP · F1 + Portfolio B Growth\n"
+        "/equity /risk /trades /stats /shadow /futures /health /help")
+HEADER = "📝 NF-OP · PAPER\n"
+BUTTONS = {
+    "📊 Status":"/status", "📍 Positions":"/positions",
+    "💰 Today":"/today", "💼 Balance":"/portfolio",
+    "📈 Equity":"/equity", "📋 Trades":"/trades",
+}
+ALIASES = {
+    "📊 Live Status & PnL":"/status", "📜 Today's Trades":"/today",
+    "💼 Portfolio Balance":"/portfolio", "📖 Trade Journal":"/trades",
+    "📑 All Trade Logs":"/trades", "📥 Download Journal Files":"/files",
+}
+
+
+def keyboard():
+    labels = list(BUTTONS)
+    return dict(keyboard=[labels[i:i+2] for i in range(0,len(labels),2)],
+                resize_keyboard=True,is_persistent=True)
+
+
+def command(text):
+    text = text.strip()
+    if text.startswith("/"):
+        return text.split()[0].split("@")[0].lower()
+    return BUTTONS.get(text) or ALIASES.get(text)
 
 
 def stats(rows):
+    if not rows:
+        return "No exits yet"
     wins = [r["net"] for r in rows if r["net"]>0]
     net = sum(r["net"] for r in rows)
     loss = sum(wins)-net
@@ -27,43 +52,96 @@ def stats(rows):
 
 
 def describe(p):
-    qty = p["lot"]*p["lots"]
-    mark = p.get("mark",p["ep"])
-    return (f"{p['strategy']} {p['symbol']} × {p['lots']} lot(s) ({qty})\n"
-            f"₹{p['ep']:.2f} → bid ₹{mark:.2f} · gross ₹{(mark-p['ep'])*qty:+,.2f} "
-            f"as of {p.get('asof','entry')}\n"
-            f"{p['state']} ₹{p['stop']:.2f} · TP {p['target'] or 'open'} · "
-            f"MFE {p['peak']:.1%} / MAE {p['mae']:.1%} {p['pending']}")
+    mark = p.get("mark")
+    line = f"{p['strategy']} · {p['symbol']} ×{p['lots']}\n₹{p['ep']:.2f} · Stop ₹{p['stop']:.2f}"
+    if mark is not None and p.get("asof"):
+        pnl = (mark-p["ep"])*p["lot"]*p["lots"]
+        line += f"\nBid ₹{mark:.2f} · gross ₹{pnl:+,.2f} · {p['asof']} IST"
+    if p.get("pending"):
+        line += "\n⏳ Exit pending · "+p["pending"]
+    return line
 
 
 def report(state,cmd,day):
     if state.get("mode")!="unified":
         return options_report(state,cmd,day)
-    if cmd in ("/start","/help","/shadow"):
-        return MENU.replace(" /shadow","")
+    help_text = ("📊 /status   📍 /positions   💼 /portfolio\n"
+                 "💰 /today   /weekly   /monthly\n"
+                 "📈 /equity   /stats   /risk\n"
+                 "📋 /trades   /strategies   /futures   /health")
+    if cmd=="/files":
+        return "File download unavailable. Use /trades for recent exits."
+    if cmd=="/shadow":
+        return "Shadow book inactive. Use /strategies."
+    if cmd in ("/start","/help"):
+        return help_text
     f = state.get("f1")
-    text = options_report(state,cmd,day)
     if not f:
-        return text+"\nF1 initializing"
+        return "⏳ Loading F1 and options…"
+    b = state["growth"]
     pos = f["position"]
-    balance = f["balance"]
-    rows = f["history"]
-    if cmd in ("/today","/weekly","/monthly"):
-        def group(d):
-            return d if cmd=="/today" else d.isocalendar()[:2] if cmd=="/weekly" else (d.year,d.month)
-        rows = [r for r in rows if group(date.fromisoformat(r["exit"][:10]))==group(day)]
-    line = (f"F1 · ₹{balance:,.2f} · {balance/f['base']-1:+.2%}\n"+stats(rows))
-    if cmd in ("/status","/portfolio","/positions","/risk","/futures","/summary"):
-        line += (f"\n{pos['direction']} {pos['symbol']} ×{pos['lots']} · ₹{pos['entry_p']:,.2f}"
-                 f" · spot SL ₹{pos['sl_p']:,.2f} · margin ₹{pos['cost']:,.0f}" if pos else "\nFlat")
-        line += f"\nLast processed {f['cursor']} IST"
-    if cmd in ("/trades","/journal"):
-        line += "\n"+"\n".join(f"{r['exit']} {r['direction']} {r['symbol']} ₹{r['net']:+,.2f}" for r in rows[-5:])
+    options = list(b["positions"].values())
+    label = "Options · NIFTY / BN-1 / E4 / Buffer"
+    total = b["balance"]+f["balance"]
+    equity = f"💼 Closed equity ₹{total:,.2f}"
+    future = "⚪ F1 · Flat"
+    if pos:
+        future = (f"🔵 F1 · {pos['direction']} {pos['symbol']} ×{pos['lots']}\n"
+                  f"Entry ₹{pos['entry_p']:,.2f} · Spot stop ₹{pos['sl_p']:,.2f}")
+        if pos.get("mark") is not None and pos.get("lot_size"):
+            gross = (pos["mark"]-pos["entry_p"])*pos["lots"]*pos["lot_size"]
+            if pos["direction"]=="SHORT":
+                gross = -gross
+            future += f"\nGross ₹{gross:+,.2f} at ₹{pos['mark']:,.2f} · {pos['asof']} IST"
+    cursor = str(f.get("cursor") or "pending").replace("T"," ")[:16]
     if cmd=="/futures":
-        return line
-    total = balance+state["growth"]["balance"]
-    footer = f"\n\nCombined closed equity ₹{total:,.2f} · separate pools" if cmd in ("/status","/portfolio","/today","/weekly","/monthly","/stats","/pnl","/summary") else ""
-    return "Options · Cond60 / BN-1 / E4 / Buffer\n"+text+"\n\n"+line+footer
+        return f"{future}\nChecked through {cursor} IST\nClosed ₹{f['balance']:,.2f}"
+    if pos and "mark" not in pos:
+        future += f"\nLast check · {cursor} IST"
+    if cmd=="/positions":
+        return future+"\n\n"+label+"\n"+("\n\n".join(map(describe,options)) or "⚪ Flat")
+    if cmd=="/portfolio":
+        return (f"{equity}\n\n{label}\n₹{b['balance']:,.2f} · {len(options)} open\n"
+                f"F1 · ₹{f['balance']:,.2f} · {int(bool(pos))} open\nSeparate pools")
+    audit = state.get("audit",{})
+    health = state.get("health","Starting").split(" · ")
+    if cmd=="/health":
+        return (f"📡 {' · '.join(health[:2])}\nF1 through {cursor} IST\n"
+                f"Rate limits this shift · {state.get('history_requests',{}).get('throttles',0)}\n"+
+                "\n".join(t[-5:]+"  "+r for t,r in sorted(audit.items())))
+    rows = sorted(b["history"]+[dict(r,strategy="F1") for r in f["history"]],key=lambda r:r["exit"])
+    if cmd in ("/trades","/journal"):
+        return "📋 Recent exits\n"+("\n".join(
+            f"{r['exit'][:10]} · {r['strategy']} · {r['symbol']} ₹{r['net']:+,.2f}" for r in rows[-8:]) or "None yet")
+    if cmd=="/strategies":
+        lines = ["📋 Closed results"]
+        for name in (*gm.SLOTS,"F1"):
+            sub = [r for r in rows if r["strategy"]==name]
+            name = "BN-1" if name=="BN1" else name
+            lines.append(f"{name} · {len(sub)} exits · ₹{sum(r['net'] for r in sub):+,.2f}")
+        return "\n".join(lines)
+    if cmd=="/risk":
+        used = sum(p["premium"] for p in options)
+        return (f"🛡 Options premium ₹{used:,.0f} / ₹{gm.capacity(b):,.0f}\n"
+                f"F1 margin ₹{pos['cost'] if pos else 0:,.0f}\n"+future+
+                ("\n⏸ NIFTY paused" if b["paused"] else "")+
+                (f"\n⏸ BN-1 until {b['until']}" if b["until"]>str(day) else ""))
+    if cmd in ("/stats","/equity"):
+        return equity+"\nOptions · "+stats(b["history"])+"\nF1 · "+stats(f["history"])
+    def group(d):
+        return d.isocalendar()[:2] if cmd=="/weekly" else (d.year,d.month) if cmd=="/monthly" else d
+    closed = [r for r in rows if group(date.fromisoformat(r["exit"][:10]))==group(day)]
+    net = sum(r["net"] for r in closed)
+    title = {"/weekly":"Week","/monthly":"Month"}.get(cmd,"Today")
+    line = f"💰 {title} · ₹{net:+,.2f} closed · {len(closed)} exits"
+    if cmd in ("/today","/weekly","/monthly"):
+        opt = sum(r["net"] for r in closed if r["strategy"]!="F1")
+        return (f"{line}\n{label}\n₹{opt:+,.2f} · {len(options)} open\n"
+                f"F1 · ₹{net-opt:+,.2f} · {int(bool(pos))} open")
+    if cmd in ("/status","/summary","/pnl"):
+        note = "⏸ Entries paused" if state.get("entry_pause") else " · ".join(health[:2])
+        return f"{line}\n{equity}\n\n{future}\n{label} · {len(options)} open\n📡 {note}"
+    return help_text
 
 
 def options_report(state,cmd,day):
@@ -195,12 +273,13 @@ class Telegram:
                             r = requests.post(self.url+"sendPhoto",data=dict(chat_id=self.chat,caption=HEADER+text),
                                               files={"photo":("equity.png",chart(state),"image/png")},timeout=10)
                         else:
-                            r = requests.post(self.url+"sendMessage",data=dict(chat_id=self.chat,text=HEADER+text[:3900]),timeout=10)
+                            r = requests.post(self.url+"sendMessage",data=dict(chat_id=self.chat,text=HEADER+text[:3900],
+                                reply_markup=json.dumps(keyboard())),timeout=10)
                         if r.json()["ok"]:
                             if isinstance(message,tuple) and len(message)==3:
                                 print("Telegram command accepted",message[2])
                             self.delivered = True
-                            if cmd and cmd!="/equity":
+                            if cmd and isinstance(message,tuple) and len(message)==3:
                                 self.replied = True
                                 if cmd in MENU.split():
                                     self.confirmed[cmd] = ist_now().isoformat(timespec="seconds")
@@ -230,10 +309,10 @@ class Telegram:
                     msg = u.get("message",{})
                     if str(msg.get("chat",{}).get("id"))!=self.chat or time.time()-msg.get("date",0)>300:
                         continue
-                    text = msg.get("text","")
-                    if text.startswith("/"):
+                    cmd = command(msg.get("text",""))
+                    if cmd:
                         print("Telegram command received",u["update_id"])
-                        self.send((text.split()[0].split("@")[0].lower(),self.read(),u["update_id"]))
+                        self.send((cmd,self.read(),u["update_id"]))
             except Exception as exc:
                 print("Telegram polling unavailable",type(exc).__name__)
                 self.polling = False

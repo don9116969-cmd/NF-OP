@@ -31,6 +31,10 @@ def run(session,unified=False):
                    and state==initial())
     if unified:
         state["mode"] = "unified"
+    state["health"] = "Connecting"
+    state.pop("entry_pause",None)
+    state.pop("history_requests",None)
+    state.pop("f1",None)
     telegram = Telegram(lambda:copy.deepcopy(state))
     store = (CombinedStore if unified else Store)(telegram.send)
     handoff = state.get("handoff","")
@@ -68,9 +72,11 @@ def run(session,unified=False):
             telegram.send("Missing morning handoff. Managing recorded exits only. Review the morning run and ledger.")
         if engine.paused:
             telegram.send("New entries paused")
+        state["entry_pause"] = engine.paused
         label = "First start · missed signals skipped" if first_start else ("Morning" if session=="am" else "Handoff")
-        engine.notify(str(day)+session,label+
-                      f" · {ist_now():%H:%M:%S} IST\n"+report(state,"/portfolio",day)+"\n"+report(state,"/positions",day))
+        opening = (report(state,"/status",day) if unified else
+                   report(state,"/portfolio",day)+"\n"+report(state,"/positions",day))
+        engine.notify(str(day)+session,f"{label} · {ist_now():%H:%M} IST\n"+opening)
         last_status = None
         errors = 0
         while ist_now()<stop:
@@ -96,7 +102,8 @@ def run(session,unified=False):
             futures = None
         if session=="pm":
             engine.summaries(day)
-            telegram.send(("/equity",copy.deepcopy(state)))
+            if not unified:
+                telegram.send(("/equity",copy.deepcopy(state)))
         else:
             state["handoff"] = str(day)
         engine.worker.shutdown(wait=False,cancel_futures=True)

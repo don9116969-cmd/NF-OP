@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import csv
 import json
+import os
+import tempfile
 from pathlib import Path
 import subprocess
 import threading
@@ -34,15 +36,49 @@ class CombinedStore(Store):
         super().save(state,publish)
 
     def sync(self):
-        def git(*args):
-            return subprocess.run(["git",*args],check=True,capture_output=True,timeout=35).stdout
+        def git(*args,env=None,data=None):
+            return subprocess.run(["git",*args],check=True,capture_output=True,
+                                  env=env,input=data,timeout=35).stdout
         with self.lock:
             files = [str(PATH),*LIVE_STATE_FILES,"data/nifty_1min_real.csv","data/nifty_fut_1min_real.csv"]
+            if not hasattr(self,"published"):
+                try:
+                    self.published = git("rev-parse","--verify","HEAD").strip()
+                except subprocess.CalledProcessError:  # new local test repository
+                    self.published = None
             git("add","--",*[f for f in files if Path(f).exists()])
             sha = git("rev-parse",":data/growth.json").decode().strip()
             if git("diff","--cached","--name-only"):
                 git("commit","-m","Unified paper checkpoint [skip ci]")
-        git("push","origin","HEAD:main")
+        # A code push must not replace running modules or the paper book.
+        head = git("rev-parse","HEAD").strip()
+        try:
+            git("push","origin","HEAD:main")
+            self.published = head
+        except subprocess.CalledProcessError:
+            if not self.published:
+                raise
+            git("fetch","--no-tags","origin","main")
+            remote = git("rev-parse","FETCH_HEAD").strip()
+            def snapshot_at(ref):
+                return git("ls-tree","-z",ref.decode(),"--",*files)
+            ours = snapshot_at(head)
+            theirs = snapshot_at(remote)
+            if theirs==ours:
+                self.published = remote
+            elif theirs!=snapshot_at(self.published):
+                raise RuntimeError("Another writer changed paper data")
+            else:
+                # Overlay only tracked state on the new main in an isolated index.
+                with tempfile.TemporaryDirectory() as tmp:
+                    env = dict(os.environ,GIT_INDEX_FILE=str(Path(tmp)/"index"))
+                    git("read-tree",remote.decode(),env=env)
+                    git("update-index","-z","--index-info",env=env,data=ours)
+                    tree = git("write-tree",env=env).decode().strip()
+                tip = git("commit-tree",tree,"-p",remote.decode(),"-m",
+                          "Unified paper checkpoint [skip ci]").strip()
+                git("push","origin",tip.decode()+":main")
+                self.published = tip
         self.last = sha
         if not self.dirty.is_set():
             self.done.set()
@@ -102,7 +138,15 @@ class Futures:
             if time.monotonic()>=self.alert_retry:
                 retry_pending_alerts()
                 self.alert_retry = time.monotonic()+300
-            return snapshot(self.trader)
+            current = snapshot(self.trader)
+            pos = current["position"]
+            if pos and pos["symbol"]==contract["symbol"] and current["cursor"]:
+                # Mark only with the open the paper runner has already processed.
+                bars = fut.set_index("timestamp") if "timestamp" in fut.columns else fut
+                ts = pd.Timestamp(current["cursor"])
+                if ts in bars.index and ts>=pd.Timestamp(self.trader.active_positions["f1"]["entry_time"]):
+                    pos.update(mark=float(bars.loc[ts,"open"]),asof=str(ts)[:16])
+            return current
 
     def collect(self,state):
         job,self.job = self.job,None
