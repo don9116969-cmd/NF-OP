@@ -1,13 +1,14 @@
 # 📈 Live Options + Futures Trading Journal & Paper Execution Log
 
-*Last Updated: 2026-12-18 15:05:25 IST*
+*Last Updated: 2026-12-21 10:30:22 IST*
 
 ---
 
 ## 🟢 Live Active Open Positions (In-Flight)
 
-> ℹ️ **No active open positions currently in-flight.**  
-> *Bot is actively scanning 1-minute Options & 15-minute NIFTY Futures candles.*
+| Strategy | Side | Strike / Contract | Entry Time | Entry Price | Target / Exit Rule | Stop Loss | Capital / Margin | Status |
+|:---|:---:|:---|:---:|:---:|:---:|:---:|:---:|:---:|
+| **Futures F1: Nifty 15M SMA 10/30 Trend** | `SHORT` | NIFTY29DEC26FUT | 2026-12-21 10:30:00 | ₹25,627.60 | Opposite SMA 10/30 Reversal | ₹25684.46 | ₹165,000.00 | `🌙 OVERNIGHT ACTIVE` |
 
 ---
 
