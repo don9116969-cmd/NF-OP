@@ -39,7 +39,10 @@
     "feedscanE42026-12-21",
     "feedscanBN12026-12-21",
     "feedscanBuffer2026-12-21",
-    "coverage2026-12-21"
+    "coverage2026-12-21",
+    "2026-12-21/today",
+    "2026-12-21/strategies",
+    "2026-12-21/shadow"
   ],
   "audit": {
     "2026-12-21 12:29": "no qualified setup",
