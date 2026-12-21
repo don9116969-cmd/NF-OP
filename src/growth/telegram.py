@@ -15,7 +15,7 @@ from .paper_depth import ist_now
 
 MENU = ("/status /portfolio /positions /today /weekly /monthly /strategies "
         "/equity /risk /trades /stats /shadow /futures /help")
-HEADER = "PAPER · "+gm.VERSION+"\n"
+HEADER = "PAPER · NF-OP · F1 / Cond60 / BN-1\n"
 
 
 def stats(rows):
@@ -37,6 +37,36 @@ def describe(p):
 
 
 def report(state,cmd,day):
+    if state.get("mode")!="unified":
+        return options_report(state,cmd,day)
+    if cmd in ("/start","/help","/shadow"):
+        return MENU.replace(" /shadow","")
+    f = state.get("f1")
+    text = options_report(state,cmd,day)
+    if not f:
+        return text+"\nF1 initializing"
+    pos = f["position"]
+    balance = f["balance"]
+    rows = f["history"]
+    if cmd in ("/today","/weekly","/monthly"):
+        def group(d):
+            return d if cmd=="/today" else d.isocalendar()[:2] if cmd=="/weekly" else (d.year,d.month)
+        rows = [r for r in rows if group(date.fromisoformat(r["exit"][:10]))==group(day)]
+    line = (f"F1 · ₹{balance:,.2f} · {balance/f['base']-1:+.2%}\n"+stats(rows))
+    if cmd in ("/status","/portfolio","/positions","/risk","/futures","/summary"):
+        line += (f"\n{pos['direction']} {pos['symbol']} ×{pos['lots']} · ₹{pos['entry_p']:,.2f}"
+                 f" · spot SL ₹{pos['sl_p']:,.2f} · margin ₹{pos['cost']:,.0f}" if pos else "\nFlat")
+        line += f"\nLast processed {f['cursor']} IST"
+    if cmd in ("/trades","/journal"):
+        line += "\n"+"\n".join(f"{r['exit']} {r['direction']} {r['symbol']} ₹{r['net']:+,.2f}" for r in rows[-5:])
+    if cmd=="/futures":
+        return line
+    total = balance+state["growth"]["balance"]
+    footer = f"\n\nCombined closed equity ₹{total:,.2f} · separate pools" if cmd in ("/status","/portfolio","/today","/weekly","/monthly","/stats","/pnl","/summary") else ""
+    return "Options · Cond60 / BN-1\n"+text+"\n\n"+line+footer
+
+
+def options_report(state,cmd,day):
     b = state["growth"]
     rows = b["history"]
     pos = list(b["positions"].values())
@@ -51,7 +81,7 @@ def report(state,cmd,day):
         recent = sorted(state.get("audit",{}).items())[-1:]
         last = "".join(f"\nLast scan {t} · {result}" for t,result in recent)
         return (overview+"\n"+stats(rows)+"\n"+state.get("health","Starting")+
-                f"\nGrowth history · {counts.get('reads',0)} reads · {counts.get('throttles',0)} throttles"
+                f"\nHistory · {counts.get('reads',0)} reads · {counts.get('throttles',0)} throttles"
                 +last+"\n/help")
     if cmd=="/positions":
         return "\n\n".join(map(describe,pos)) or "Flat"
@@ -61,7 +91,7 @@ def report(state,cmd,day):
         subset = [p for p in rows if period(date.fromisoformat(p["exit"][:10]))==period(day)]
         return f"{cmd[1:]} · through {day} IST\n"+stats(subset)+"\n"+overview
     if cmd=="/strategies":
-        return "\n".join(s+" · "+stats([r for r in rows if r["strategy"]==s]) for s in gm.SLOTS)
+        return "\n".join(s+" · "+stats([r for r in rows if r["strategy"]==s]) for s in (("NIFTY","BN1") if state.get("mode")=="unified" else gm.SLOTS))
     if cmd=="/shadow":
         other = state["shadow"]
         return ("Growth "+stats(rows)+f"\nRisk-managed ₹{other['balance']:,.2f} · "+
@@ -79,7 +109,7 @@ def report(state,cmd,day):
         return (overview+"\n"+stats(rows)+f"\nClosed DD now {1-b['balance']/top:.2%} · max {worst:.2%}"
                 f"\nEx best 5% ₹{ex:+,.2f} · premium at risk ₹{value:,.2f}"
                 f"\nNIFTY paused {b['paused']} · BN1 resume {b['until'] or 'unrestricted'}")
-    if cmd=="/futures":
+    if cmd=="/futures" and state.get("mode")!="unified":
         path = Path("data/futures_journal.csv")
         if path.exists():
             with path.open(encoding="utf-8-sig") as f:
@@ -92,6 +122,19 @@ def report(state,cmd,day):
 def chart(state):
     from matplotlib.figure import Figure
     fig = Figure(figsize=(8,4),tight_layout=True)
+    if state.get("mode")=="unified" and state.get("f1"):
+        for ax,title,base,rows in zip(fig.subplots(1,2),("Options","F1"),
+                                      (gm.BASE,state["f1"]["base"]),
+                                      (state["growth"]["history"],state["f1"]["history"])):
+            balances = [base]
+            for row in rows:
+                balances.append(balances[-1]+row["net"])
+            ax.step(range(len(balances)),balances,where="post",marker=".",color="#006963")
+            ax.set(title=title,xlabel="Closed trade",ylabel="INR")
+            ax.ticklabel_format(style="plain",useOffset=False)
+        out = io.BytesIO()
+        fig.savefig(out,format="png")
+        return out.getvalue()
     ax = fig.subplots()
     for key in ("growth","shadow"):
         ax.step(range(1+len(state[key]["history"])),[gm.BASE]+[r["balance"] for r in state[key]["history"]],
@@ -142,7 +185,7 @@ class Telegram:
                 if isinstance(message,tuple):
                     cmd,state = message
                     text = report(state,cmd,ist_now().date())
-                    if cmd in ("/positions","/status","/futures"):
+                    if state.get("mode")!="unified" and cmd in ("/positions","/status","/futures"):
                         text += futures_note()
                 else:
                     cmd,text = "",message

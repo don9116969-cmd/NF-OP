@@ -50,6 +50,9 @@ def buy(b,c,quote,now):
 class Engine:
     def __init__(self,state,store,send,api,depth):
         self.state,self.store,self.send = state,store,send
+        self.unified = state.get("mode")=="unified"
+        self.books = ("growth",) if self.unified else BOOKS
+        self.signals = {354:"BN1"} if self.unified else gm.SIGNALS
         self.depth = depth
         self.feed = Feed(api,depth)
         self.worker = ThreadPoolExecutor(1)
@@ -73,9 +76,10 @@ class Engine:
                     self.feed.chains[nifty] = universe(day,nifty)
                 except Exception as exc:
                     print("Master unavailable",type(exc).__name__)
-        self.worker.submit(prepare)
+        return self.worker.submit(prepare)
 
     def open(self):
+        # Only manage already-open retired positions until their natural exit.
         for key in BOOKS:
             for slot,p in list(self.state[key]["positions"].items()):
                 yield key,slot,p
@@ -237,7 +241,7 @@ class Engine:
             start = datetime.fromisoformat(p["last"])+MIN if p["last"] else datetime.fromisoformat(p["entry"])
             if start<=end:
                 self.jobs[tag] = self.worker.submit(self.feed.completed,token,start,end,slot=="NIFTY")
-        s = gm.SIGNALS.get(minute(end))
+        s = self.signals.get(minute(end))
         if end.minute in (29,59) and minute(end)<285:
             s = "NIFTY"
         if s and stamp(end) not in self.state["seen"]:
@@ -247,13 +251,16 @@ class Engine:
 
     def enter(self,now):
         for s,(end,c,after) in list(self.offers.items()):
+            if self.unified and s not in ("BN1","NIFTY"):
+                del self.offers[s]
+                continue
             if (now>=end+2*MIN or self.store.failed or self.paused or
                     any(p["expiry"]<str(now.date()) for _,_,p in self.open())):
                 del self.offers[s]
                 self.audit(end,"paused or timed out")
                 self.send(f"Skipped {s} · paused, expired window or checkpoint offline")
                 continue
-            if now<after or any(p["pending"] for _,_,p in self.open()):
+            if now<after or any(p["pending"] for k,_,p in self.open() if k in self.books):
                 continue
             q = self.snapshot(c["token"],max(after,now-timedelta(seconds=1)))
             if not q:
@@ -266,7 +273,7 @@ class Engine:
                 continue
             del self.offers[s]
             self.audit(end,"blocked by limits or depth")
-            for key in BOOKS:
+            for key in self.books:
                 b = self.state[key]
                 if any(r["strategy"]==s and (r["entry"][:10]==str(now.date()) or r["exit"]>=stamp(now)) for r in b["history"]):
                     continue
@@ -287,7 +294,7 @@ class Engine:
         if self.heartbeat!=stamp(now):
             self.heartbeat = stamp(now)
             self.state["health"] = f"{self.heartbeat} IST · "+("WS connected" if self.depth.connected.is_set() else "REST fallback")
-            for key in BOOKS:
+            for key in self.books:
                 gm.month(self.state[key],day)
             self.state["history_requests"] = dict(reads=history.calls, throttles=history.throttles)
             self.store.save(self.state,now.minute%10==0)
@@ -308,7 +315,7 @@ class Engine:
     def summaries(self,day):
         nxt = get_next_trading_day(day)
         start = datetime.combine(day,datetime.min.time())+555*MIN
-        expected = [stamp(start+i*MIN) for i in (*range(14,285,30),*gm.SIGNALS)]
+        expected = [stamp(start+i*MIN) for i in (*range(14,285,30),*self.signals)]
         reasons = [self.state["audit"].get(t,"missed") for t in expected]
         gaps = [t[-5:] for t,r in zip(expected,reasons) if r in ("missed","data error","awaiting quote","paused or timed out")]
         fills = [p for p in self.state["growth"]["history"]+list(self.state["growth"]["positions"].values())
@@ -318,7 +325,7 @@ class Engine:
                         f"{sum(p['open_slip'] for p in fills)/len(fills):+.2%} · model +0.50%")
         self.notify("coverage"+str(day),f"Decision coverage {len(expected)-len(gaps)}/{len(expected)} · "
                     f"gaps {', '.join(gaps) or 'none'} · WS {self.depth.minutes.summary()['reconnects']} reconnects this shift")
-        commands = ["/today","/strategies","/shadow"]
+        commands = ["/today","/strategies"] if self.unified else ["/today","/strategies","/shadow"]
         if nxt.isocalendar()[:2]!=day.isocalendar()[:2]:
             commands.append("/weekly")
         if nxt.month!=day.month:

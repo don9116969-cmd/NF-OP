@@ -13,7 +13,7 @@ from .paper_depth import MarketDepth,ist_now
 from .telegram import Telegram,report
 
 
-def run(session):
+def run(session,unified=False):
     now = ist_now()
     day = now.date()
     stop = now.replace(hour=11 if session=="am" else 15,minute=40 if session=="am" else 31,
@@ -22,10 +22,17 @@ def run(session):
         print("Outside scheduled session")
         return
     state = load()
+    futures = None
+    if unified:
+        from .unified import CombinedStore,Futures,snapshot
+        os.environ["NFOP_UNIFIED"] = "1"
+        os.environ["GROWTH_OPTIONS"] = "1"
     first_start = (session=="pm" and os.getenv("INITIAL_START_DATE")==str(day)
                    and state==initial())
+    if unified:
+        state["mode"] = "unified"
     telegram = Telegram(lambda:copy.deepcopy(state))
-    store = Store(telegram.send)
+    store = (CombinedStore if unified else Store)(telegram.send)
     handoff = state.get("handoff","")
     if session=="am":
         state["handoff"] = ""
@@ -45,8 +52,13 @@ def run(session):
                 if attempt==2:
                     raise RuntimeError("market data login failed") from None
                 time.sleep(32)
+        if unified:
+            futures = Futures(api,store,day,telegram.send)
+            state["f1"] = snapshot(futures.trader)
+            if state["shadow"]["positions"] or set(state["growth"]["positions"])-{"NIFTY","BN1"}:
+                telegram.send("Retired paper holdings are exit-only until flat.")
         engine = Engine(state,store,telegram.send,api,depth)
-        engine.warm(day)
+        warm = engine.warm(day)
         if first_start:
             state["initial_start"] = now.isoformat()
         if session=="pm" and handoff!=str(day) and not first_start:
@@ -62,6 +74,8 @@ def run(session):
         while ist_now()<stop:
             try:
                 engine.step(ist_now())
+                if futures and warm.done():
+                    futures.tick(state,ist_now())
                 status = (telegram.polling,telegram.delivered,telegram.replied,telegram.confirmed.copy())
                 if status!=last_status:
                     state["telegram"] = dict(polling=status[0],delivered=status[1],replied=status[2],commands=status[3])
@@ -75,6 +89,9 @@ def run(session):
                     raise
                 time.sleep(1)
             time.sleep(.2)
+        if futures:
+            futures.close(state)
+            futures = None
         if session=="pm":
             engine.summaries(day)
             telegram.send(("/equity",copy.deepcopy(state)))
@@ -85,6 +102,8 @@ def run(session):
         telegram.send("Paper runner failed · "+type(exc).__name__+" · inspect Actions")
         raise RuntimeError(type(exc).__name__) from None
     finally:
+        if futures:
+            futures.close(state)
         if depth:
             depth.close()
         store.save(state)
@@ -95,4 +114,6 @@ def run(session):
 if __name__=="__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--session",choices=["am","pm"],required=True)
-    run(parser.parse_args().session)
+    parser.add_argument("--unified",action="store_true")
+    args = parser.parse_args()
+    run(args.session,args.unified)

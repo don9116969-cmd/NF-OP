@@ -1,10 +1,7 @@
-name: Growth session
+name: Unified paper session
 on:
   workflow_call:
     inputs:
-      initial_start_date:
-        type: string
-        default: ''
       session:
         required: true
         type: string
@@ -19,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
-          persist-credentials: false
+          persist-credentials: ${{ !inputs.verify_only }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -38,12 +35,20 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GROWTH_CHECKPOINT: main
-          INITIAL_START_DATE: ${{ inputs.initial_start_date }}
+          NFOP_UNIFIED: "1"
           STOP_PAPER: ${{ vars.STOP_PAPER }}
-        run: python -u -m src.growth.runner --session ${{ inputs.session }}
+        run: |
+          git config user.name "NF-OP paper"
+          git config user.email "bot@github-actions.internal"
+          python -u -m src.growth.runner --unified --session ${{ inputs.session }}
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: recovery-${{ inputs.session }}-${{ github.run_attempt }}
-          path: data/growth.json
+          path: |
+            data/growth.json
+            data/active_positions.json
+            data/futures_state.json
+            data/futures_journal.csv
+            data/sent_alerts.json
           retention-days: 7

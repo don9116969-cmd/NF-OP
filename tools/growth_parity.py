@@ -77,9 +77,11 @@ paths={i:v for i,v in z.groupby('rid')}
 def stamp(d,m):
     h,n=divmod(int(m)+555,60)
     return f'{d} {h:02d}:{n:02d}'
-def replay(cost,shadow=False):
+def replay(cost,shadow=False,pair=False):
     b=gm.book(shadow)
     v=candidates[candidates.cost==cost]
+    if pair:
+        v=v[v.strategy.isin(['NIFTY','BN1'])]
     events=sorted((u,k,r.rid,r) for r in v.itertuples() for k,u in enumerate((r.en,r.ex)))
     trades=[];positions={}
     for u,k,i,r in events:
@@ -109,10 +111,13 @@ def replay(cost,shadow=False):
                 break
             gm.advance(p,ts,float(x.high if s=='NIFTY' else np.float32(x.high)),x.low,x.close,ev.get((x.day,x.m),p['side'])!=p['side'],cost)
         else:raise AssertionError((i,s,r.exit,p))
+    assert not positions and not b['positions']
+    got=pd.DataFrame(trades,columns=['rid','lots','net']).sort_values('rid')
+    if pair:
+        return got
     if shadow:
         ref=pd.read_csv(A/'trades.csv').query('name=="limited2026" and scenario==@cost and lots>0')
     else:ref=pd.read_csv(C/'candidate.csv').query('cost==@cost')
-    got=pd.DataFrame(trades,columns=['rid','lots','net']).sort_values('rid')
     ref=ref.sort_values('rid')
     assert list(got.rid)==list(ref.rid) and list(got.lots)==list(ref.lots)
     diff=got.net.values-ref.net.values
@@ -120,5 +125,7 @@ def replay(cost,shadow=False):
         print(ref.assign(diff=diff).loc[abs(diff)>=.0001,['rid','strategy','net','diff']].to_string(index=False))
     assert max(abs(diff))<.0001
     print('Shadow' if shadow else 'Growth',cost,len(got),round(got.net.sum(),2))
-for cost in (1,2):
-    for shadow in (False,True):replay(cost,shadow)
+    return got
+if __name__=='__main__':
+    for cost in (1,2):
+        for shadow in (False,True):replay(cost,shadow)

@@ -1,0 +1,119 @@
+"""Unified paper wiring. No external order, data or Telegram traffic."""
+import json
+import os
+from pathlib import Path
+import subprocess
+from datetime import datetime, timedelta
+import tempfile
+import unittest
+from unittest.mock import patch,Mock
+from src.growth import runner
+from src.growth.engine import Engine
+from src.growth.state import initial,load
+from src.growth.telegram import report,chart
+from src.growth.unified import CombinedStore,Futures
+from src.growth.paper_depth import Depth
+
+
+class UnifiedTests(unittest.TestCase):
+    def setUp(self):
+        self.now=datetime(2026,12,21,15,10,5)
+        self.state=dict(initial(),mode="unified")
+        self.state["f1"]=dict(base=350000,balance=348776.03,cursor="2026-12-21T10:30",
+            history=[],position=dict(direction="SHORT",symbol="NIFTY29DEC26FUT",lots=1,
+                                     entry_p=25627.6,sl_p=25684.46,cost=165000))
+        self.enterContext(patch.dict(os.environ,{"STOP_PAPER":"0","GROWTH_CHECKPOINT":""}))
+        self.store=Mock(failed=False)
+        self.depth=Mock()
+        self.api=Mock()
+        self.engine=Engine(self.state,self.store,Mock(),self.api,self.depth)
+        self.addCleanup(self.engine.worker.shutdown)
+
+    def test_retired_slots_and_shadow_cannot_open(self):
+        self.assertEqual(self.engine.signals,{354:"BN1"})
+        self.assertEqual(self.engine.books,("growth",))
+        for s in ("Buffer","E4"):
+            self.engine.offers[s]=(self.now-timedelta(minutes=1),{},self.now)
+        self.engine.enter(self.now)
+        self.depth.snapshot.assert_not_called()
+        self.assertFalse(self.engine.offers)
+
+    def test_pool_isolation_and_shadow(self):
+        offer=dict(slot="BN1",price=400,token="34",lot=30,symbol="TESTCE",strike=60000,
+                   side="CE",liq=40000,expiry="2026-12-29")
+        self.engine.offers["BN1"]=(self.now.replace(second=0)-timedelta(minutes=1),offer,self.now)
+        self.depth.snapshot.return_value=Depth("34",self.now,((399,300),),((400,300),),"WS")
+        with patch("src.growth.engine.ist_now",return_value=self.now):
+            self.engine.enter(self.now)
+        self.assertEqual(self.state["growth"]["positions"]["BN1"]["lots"],1)
+        self.assertFalse(self.state["shadow"]["positions"])
+        self.assertEqual(self.state["f1"]["balance"],348776.03)
+        self.assertEqual(self.state["growth"]["balance"],75000)
+
+    def test_dashboard(self):
+        for cmd in ("/status","/positions","/portfolio","/today","/weekly","/monthly","/strategies"):
+            text=report(self.state,cmd,self.now.date())
+            self.assertIn("F1",text)
+            self.assertIn("BN-1",text)
+            self.assertNotIn("Buffer",text)
+            self.assertNotIn("E4",text)
+        self.assertIn("SHORT",report(self.state,"/positions",self.now.date()))
+        self.assertIn("423,776.03",report(self.state,"/portfolio",self.now.date()))
+        self.assertTrue(chart(self.state).startswith(b"\x89PNG"))
+
+    def test_f1_uses_same_api_and_no_extra_login(self):
+        with patch("src.growth.unified.LivePaperTrader") as trader, patch("src.growth.unified.Path.exists",return_value=False):
+            f=Futures(self.api,self.store,self.now.date(),Mock())
+            self.assertIs(f.trader.smart_api,self.api)
+            self.assertIs(self.engine.feed.fetch,self.api.getCandleData)
+            trader.return_value.connect_angel_one.assert_not_called()
+            trader.return_value.run_live_loop.assert_not_called()
+            f.close(self.state)
+
+    def test_one_login_listener_and_connection(self):
+        t=self.now.replace(hour=11,minute=39)
+        times=iter([t]*5)
+        auth=Mock()
+        auth.generateSession.return_value={"data":{"jwtToken":"test","feedToken":"test"}}
+        with patch.dict(os.environ,dict(ANGEL_API_KEY="test",ANGEL_CLIENT_CODE="test",
+                        ANGEL_PASSWORD="test",ANGEL_TOTP_SECRET="JBSWY3DPEHPK3PXP")), \
+             patch.object(runner,"SmartConnect",return_value=auth), \
+             patch.object(runner,"MarketDepth") as depth, patch.object(runner,"Telegram") as bot, \
+             patch.object(runner,"load",return_value=self.state), patch.object(Engine,"warm"), \
+             patch.object(runner,"ist_now",side_effect=lambda:next(times,t+timedelta(minutes=2))), \
+             patch("src.growth.unified.Futures") as f,patch("src.growth.unified.CombinedStore"), \
+             patch("src.growth.unified.snapshot",return_value=self.state["f1"]):
+            runner.run("am",unified=True)
+            self.assertEqual(self.state["handoff"],str(t.date()))
+            auth.generateSession.assert_called_once()
+            depth.assert_called_once_with(auth)
+            depth.return_value.start.assert_called_once()
+            bot.assert_called_once()
+            self.assertIs(f.call_args.args[0],auth)
+            f.return_value.close.assert_called_once()
+
+    def test_atomic_cloud_checkpoint_in_local_repository(self):
+        here=Path.cwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                os.chdir(tmp)
+                def git(*args):
+                    return subprocess.run(["git",*args],check=True,capture_output=True).stdout
+                git("init","-b","main")
+                git("init","--bare","remote.git")
+                git("config","user.name","test")
+                git("config","user.email","test@example.invalid")
+                git("config","core.autocrlf","false")
+                git("remote","add","origin",str(Path(tmp)/"remote.git"))
+                Path("data").mkdir()
+                Path("data/growth.json").write_text(json.dumps(initial()))
+                Path("data/futures_state.json").write_text('{"cursor":1}')
+                store=CombinedStore(Mock())
+                store.save(self.state)
+                store.sync()
+                self.assertTrue(store.done.is_set())
+                self.assertEqual(load()["mode"],"unified")
+                files=git("--git-dir=remote.git","ls-tree","--name-only","-r","main").decode()
+                self.assertEqual(set(files.splitlines()),{"data/growth.json","data/futures_state.json"})
+            finally:
+                os.chdir(here)

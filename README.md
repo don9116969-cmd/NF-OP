@@ -1,4 +1,10 @@
-# 🚀 Multi-Index Options (S1–S2) & NIFTY Futures (F1) Trading Bot
+# NF-OP Unified Paper
+
+The scheduled bot runs NIFTY Cond60 and BankNIFTY BN-1 on a shared ₹75,000 options account. F1 keeps its separate ₹3,50,000 starting pool and its existing journal. See [the operating guide](GROWTH.md) for scheduling, Telegram and recovery.
+
+## Archived implementation notes
+
+The older launch instructions and sizing below describe the previous configuration. Use the operating guide above for the current runner.
 
 Production algorithmic paper-trading and execution system for NSE derivatives. Built for SmartAPI real-time feeds, automated GitHub Actions scheduling, deterministic Telegram notifications, and strict Options vs Futures capital isolation.
 

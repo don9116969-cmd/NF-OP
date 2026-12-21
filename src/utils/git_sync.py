@@ -32,6 +32,9 @@ def git_sync_push(commit_msg: str, max_retries: int = 2) -> bool:
     it never halts trading bot execution. On local runs without push access, rolls back
     the unpushed local commit so local main never diverges from cloud/main.
     """
+    if os.getenv("NFOP_UNIFIED")=="1":
+        # CombinedStore publishes once F1 has advanced its cursor.
+        return True
     try:
         # Check if inside git repository
         repo_check = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], capture_output=True, text=True, timeout=5)
