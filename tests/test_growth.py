@@ -170,7 +170,7 @@ class GrowthTests(unittest.TestCase):
 
     def session(self,which,now):
         from src.growth import runner
-        tg = Mock()
+        tg = Mock(polling=True,delivered=True,replied=False)
         api = Mock()
         api.generateSession.return_value = {"data":{"jwtToken":"fixture","feedToken":"fixture"}}
         times = iter([now,now,now,now,now+timedelta(minutes=2)])
@@ -198,6 +198,12 @@ class GrowthTests(unittest.TestCase):
         messages = self.session("pm",self.clock.replace(hour=15,minute=30))
         self.assertIn("Missing morning handoff",messages)
         self.assertIn("New entries paused",messages)
+
+    def test_initial_start_requires_today_and_pristine_state(self):
+        now = self.clock.replace(hour=15,minute=30)
+        with patch.dict(os.environ,{"INITIAL_START_DATE":str(now.date())}):
+            self.assertIn("First start",self.session("pm",now))
+            self.assertIn("Missing morning handoff",self.session("pm",now))
 
     def test_fallback_failure_preserves_pending(self):
         p = self.enter()

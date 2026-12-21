@@ -2,6 +2,9 @@ name: Growth session
 on:
   workflow_call:
     inputs:
+      initial_start_date:
+        type: string
+        default: ''
       session:
         required: true
         type: string
@@ -35,6 +38,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GROWTH_CHECKPOINT: main
+          INITIAL_START_DATE: ${{ inputs.initial_start_date }}
           STOP_PAPER: ${{ vars.STOP_PAPER }}
         run: python -u -m src.growth.runner --session ${{ inputs.session }}
       - uses: actions/upload-artifact@v4

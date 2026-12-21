@@ -221,11 +221,11 @@ class LivePaperTrader:
                 print(f"\n[PRE-MARKET STANDBY] Bot initialized early at {now.strftime('%I:%M:%S %p')} IST.")
                 print(f"Waiting {int(wait_secs)} seconds until NSE market opens at 09:15:00 AM IST...")
                 send_telegram_alert(
-                    f"⏳ *Options + Futures Bot Initialized Early (Pre-Market)*\n"
+                    f"⏳ *F1 Futures Paper Runner Initialized Early (Pre-Market)*\n"
                     f"━━━━━━━━━━━━━━━━━━━━━━\n"
                     f"⏰ *Current Time:* {now.strftime('%I:%M:%S %p')} IST\n"
                     f"📅 *Date:* {now.strftime('%A, %d-%b-%Y')}\n\n"
-                    f"Market opens at 09:15:00 AM IST. Bot is standing by across Options (S1-S2) & NIFTY Futures (F1)! 🔔",
+                    f"Market opens at 09:15 IST. Growth options and Telegram commands have a separate startup alert.",
                     alert_key=f"PREMARKET:{now.date()}"
                 )
                 time.sleep(max(1.0, wait_secs))

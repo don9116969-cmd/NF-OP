@@ -7,7 +7,7 @@ import pyotp
 
 from src.data.smartapi_client import SmartConnect
 from src.utils.market_calendar import is_trading_day
-from .state import Store,load
+from .state import Store,load,initial
 from .engine import Engine
 from .paper_depth import MarketDepth,ist_now
 from .telegram import Telegram,report
@@ -22,6 +22,8 @@ def run(session):
         print("Outside scheduled session")
         return
     state = load()
+    first_start = (session=="pm" and os.getenv("INITIAL_START_DATE")==str(day)
+                   and state==initial())
     telegram = Telegram(lambda:copy.deepcopy(state))
     store = Store(telegram.send)
     handoff = state.get("handoff","")
@@ -45,17 +47,26 @@ def run(session):
                 time.sleep(32)
         engine = Engine(state,store,telegram.send,api,depth)
         engine.warm(day)
-        if session=="pm" and handoff!=str(day):
+        if first_start:
+            state["initial_start"] = now.isoformat()
+        if session=="pm" and handoff!=str(day) and not first_start:
             engine.paused = True
             telegram.send("Missing morning handoff. Managing recorded exits only. Review the morning run and ledger.")
         if engine.paused:
             telegram.send("New entries paused")
-        engine.notify(str(day)+session,("Morning" if session=="am" else "Handoff")+
+        label = "First start · missed signals skipped" if first_start else ("Morning" if session=="am" else "Handoff")
+        engine.notify(str(day)+session,label+
                       f" · {ist_now():%H:%M:%S} IST\n"+report(state,"/portfolio",day)+"\n"+report(state,"/positions",day))
+        last_status = None
         errors = 0
         while ist_now()<stop:
             try:
                 engine.step(ist_now())
+                status = (telegram.polling,telegram.delivered,telegram.replied)
+                if status!=last_status:
+                    state["telegram"] = dict(polling=status[0],delivered=status[1],replied=status[2])
+                    store.save(state)
+                    last_status = status
                 errors = 0
             except Exception as exc:
                 engine.notify(str(day)+type(exc).__name__,"Monitor error · "+type(exc).__name__)

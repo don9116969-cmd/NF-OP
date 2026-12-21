@@ -1,5 +1,6 @@
 """Read-only, chat-scoped paper dashboard. Network and plotting stay off the tick loop."""
 import csv
+import json
 import io
 import os
 import queue
@@ -97,11 +98,32 @@ def chart(state):
     return out.getvalue()
 
 
+def futures_note():
+    """Read the separate F1 journal without sharing its capital or trading process."""
+    try:
+        if os.getenv("GROWTH_CHECKPOINT")=="main":
+            url = "https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/contents/data/active_positions.json"
+            resp = requests.get(url,params={"ref":"main"},timeout=4,
+                                headers={"Authorization":"Bearer "+os.environ["GITHUB_TOKEN"],
+                                         "Accept":"application/vnd.github.raw+json"})
+            resp.raise_for_status()
+            f = resp.json().get("f1")
+        else:
+            f = json.loads(Path("data/active_positions.json").read_bytes()).get("f1")
+        if not f:
+            return "\nF1 journal · flat"
+        return (f"\nF1 journal · {f['direction']} {f['symbol']} @ ₹{float(f['entry_p']):,.2f}"
+                f" · recorded SL ₹{float(f['sl_p']):,.2f}")
+    except Exception:
+        return "\nF1 journal unavailable"
+
+
 class Telegram:
     def __init__(self,read):
         self.read = read
         self.chat = os.environ["TELEGRAM_CHAT_ID"]
         self.url = "https://api.telegram.org/bot"+os.environ["TELEGRAM_BOT_TOKEN"]+"/"
+        self.polling = self.delivered = self.replied = False
         self.messages = queue.Queue()
         self.send = self.messages.put
         for target in (self.poll,self.deliver):
@@ -114,6 +136,8 @@ class Telegram:
                 if isinstance(message,tuple):
                     cmd,state = message
                     text = report(state,cmd,ist_now().date())
+                    if cmd in ("/positions","/status","/futures"):
+                        text += futures_note()
                 else:
                     cmd,text = "",message
                 for attempt in range(3):
@@ -124,6 +148,10 @@ class Telegram:
                         else:
                             r = requests.post(self.url+"sendMessage",data=dict(chat_id=self.chat,text=HEADER+text[:3900]),timeout=10)
                         if r.json()["ok"]:
+                            self.delivered = True
+                            if cmd and cmd!="/equity":
+                                self.replied = True
+                            print("Telegram API accepted", "dashboard" if cmd else "notification")
                             break
                     except Exception:
                         pass
@@ -140,7 +168,11 @@ class Telegram:
         while True:
             try:
                 response = requests.get(self.url+"getUpdates",params=dict(offset=offset,timeout=15),timeout=22)
-                for u in response.json()["result"]:
+                updates = response.json()["result"]
+                if not self.polling:
+                    print("Telegram command polling online")
+                self.polling = True
+                for u in updates:
                     offset = u["update_id"]+1
                     msg = u.get("message",{})
                     if str(msg.get("chat",{}).get("id"))!=self.chat or time.time()-msg.get("date",0)>300:
@@ -148,5 +180,7 @@ class Telegram:
                     text = msg.get("text","")
                     if text.startswith("/"):
                         self.send((text.split()[0].split("@")[0].lower(),self.read()))
-            except Exception:
+            except Exception as exc:
+                print("Telegram polling unavailable",type(exc).__name__)
+                self.polling = False
                 time.sleep(5)
