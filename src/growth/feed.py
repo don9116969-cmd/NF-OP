@@ -145,6 +145,9 @@ class Feed:
         finally:
             self.deadline = None
 
+    def expired(self,end):
+        return ist_now()>=end+2*MIN
+
     def _scan(self,end,slot):
         nifty = slot=="NIFTY"
         m = minute(end)
@@ -160,7 +163,7 @@ class Feed:
         cache = {}
         def history(key):
             if key not in cache:
-                if ist_now()>=end+2*MIN:
+                if self.expired(end):
                     raise TimeoutError("signal expired")
                 token = chain[key][0]
                 if self.tape:

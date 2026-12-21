@@ -1,0 +1,89 @@
+name: NF-OP four-session paper audit
+on:
+  schedule:
+    - cron: '25,55 4-9 22-24,28 12 *'
+    - cron: '55 3 22-24,28 12 *'
+    - cron: '7 10 22-24,28 12 *'
+    - cron: '50 10 22-24,28 12 *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - id: mode
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          mode=skip
+          case "$(TZ=Asia/Kolkata date +%F)" in
+            2026-12-22|2026-12-23|2026-12-24|2026-12-28) mode=watch ;;
+          esac
+          if [ "$mode" = watch ] && [ "$SCHEDULE" = "50 10 22-24,28 12 *" ]; then mode=close; fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then mode=test; fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.mode.outputs.mode != 'skip'
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: steps.mode.outputs.mode != 'skip'
+        with:
+          python-version: '3.11'
+          cache: pip
+      - if: steps.mode.outputs.mode == 'test' || steps.mode.outputs.mode == 'close'
+        run: pip install -r requirements.txt
+      - if: steps.mode.outputs.mode == 'test'
+        run: |
+          python -m unittest discover -s tests
+          python -c 'import src.growth.reconcile'
+      - name: Verify read access without broker or Telegram
+        if: steps.mode.outputs.mode == 'test'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          from datetime import date
+          from src.growth.reconcile import before
+          from src.growth.watch import api
+          assert before(date.today())[0]["balance"]>0
+          runs=api("actions/workflows/trading_bot.yml/runs?status=success&per_page=3")["workflow_runs"]
+          jobs=api("actions/runs/"+str(runs[0]["id"])+"/jobs")["jobs"]
+          assert api("actions/jobs/"+str(jobs[0]["id"])+"/logs",True)
+          print("Can read prior positions, checkpoints and completed workflow logs.")
+          PY
+      - if: steps.mode.outputs.mode == 'watch'
+        run: pip install requests
+      - name: Read paper checkpoints
+        if: steps.mode.outputs.mode == 'watch'
+        env:
+          MODE: watch
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python -m src.growth.watch
+      - name: Reconcile after close
+        if: steps.mode.outputs.mode == 'close'
+        env:
+          MODE: close
+          GH_TOKEN: ${{ github.token }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
+          ANGEL_CLIENT_CODE: ${{ secrets.ANGEL_CLIENT_CODE }}
+          ANGEL_PASSWORD: ${{ secrets.ANGEL_PASSWORD || secrets.ANGEI_PASSWORD }}
+          ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
+        run: |
+          echo "DAY=$(TZ=Asia/Kolkata date +%F)" >> "$GITHUB_ENV"
+          python -m src.growth.watch
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.mode.outputs.mode == 'close'
+        with:
+          name: nfop-audit-${{ env.DAY }}
+          path: audit.json
+          retention-days: 21
+          if-no-files-found: error

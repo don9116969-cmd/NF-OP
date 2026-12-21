@@ -183,7 +183,7 @@ class Telegram:
             message = self.messages.get()
             try:
                 if isinstance(message,tuple):
-                    cmd,state = message
+                    cmd,state = message[:2]
                     text = report(state,cmd,ist_now().date())
                     if state.get("mode")!="unified" and cmd in ("/positions","/status","/futures"):
                         text += futures_note()
@@ -197,6 +197,8 @@ class Telegram:
                         else:
                             r = requests.post(self.url+"sendMessage",data=dict(chat_id=self.chat,text=HEADER+text[:3900]),timeout=10)
                         if r.json()["ok"]:
+                            if isinstance(message,tuple) and len(message)==3:
+                                print("Telegram command accepted",message[2])
                             self.delivered = True
                             if cmd and cmd!="/equity":
                                 self.replied = True
@@ -230,7 +232,8 @@ class Telegram:
                         continue
                     text = msg.get("text","")
                     if text.startswith("/"):
-                        self.send((text.split()[0].split("@")[0].lower(),self.read()))
+                        print("Telegram command received",u["update_id"])
+                        self.send((text.split()[0].split("@")[0].lower(),self.read(),u["update_id"]))
             except Exception as exc:
                 print("Telegram polling unavailable",type(exc).__name__)
                 self.polling = False
