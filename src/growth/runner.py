@@ -62,9 +62,9 @@ def run(session):
         while ist_now()<stop:
             try:
                 engine.step(ist_now())
-                status = (telegram.polling,telegram.delivered,telegram.replied)
+                status = (telegram.polling,telegram.delivered,telegram.replied,telegram.confirmed.copy())
                 if status!=last_status:
-                    state["telegram"] = dict(polling=status[0],delivered=status[1],replied=status[2])
+                    state["telegram"] = dict(polling=status[0],delivered=status[1],replied=status[2],commands=status[3])
                     store.save(state)
                     last_status = status
                 errors = 0

@@ -28,3 +28,9 @@ Run python -m unittest discover -s tests. Local historical acceptance additional
 | Growth | double | 296 | 519271.47 |
 | Shadow | standard | 296 | 422161.77 |
 | Shadow | double | 297 | 375183.79 |
+
+## Market data health
+
+Hybrid F1 checks each five-minute decision at about nine seconds past the boundary. It reads NIFTY spot and futures in batches, refreshing 15 minutes of overlap and retaining the last processed boundary until the strategy advances. Failed reads are reported as stale. Late F1 catch-up uses historical open prices under its existing paper rules. These prices are not evidence that a late alert could have traded at the earlier open.
+
+Each job paces its history calls separately and backs off on throttling. This does not reserve account-wide capacity. Growth gives entry scans the original one-minute deadline, reuses confirmed option windows, and records missed windows instead of creating fills. Check /status for Growth history counters and the last scan. The ledger records API-accepted dashboard command names and times without message text or chat IDs. These are delivery acknowledgments, not read receipts.

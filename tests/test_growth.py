@@ -170,7 +170,7 @@ class GrowthTests(unittest.TestCase):
 
     def session(self,which,now):
         from src.growth import runner
-        tg = Mock(polling=True,delivered=True,replied=False)
+        tg = Mock(polling=True,delivered=True,replied=False,confirmed={})
         api = Mock()
         api.generateSession.return_value = {"data":{"jwtToken":"fixture","feedToken":"fixture"}}
         times = iter([now,now,now,now,now+timedelta(minutes=2)])

@@ -91,6 +91,10 @@ def get_banknifty_dte(ist_now: datetime, target_date) -> float:
     days_ahead = max(0, (exp_dt - target_dt.date()).days)
     return max(0.001, float(days_ahead) / 365.25)
 
+def f1_boundary(now):
+    return pd.Timestamp(now).tz_localize(None).floor("5min")
+
+
 class LivePaperTrader:
     """
     Unified Options (S1-S2) + Futures (F1) Paper Trading Engine.
@@ -1078,6 +1082,8 @@ class LivePaperTrader:
             )
 
         next_retry = time.monotonic() + 300
+        checked = None
+        lagging = False
         while get_ist_now().time() < dtime(15, 5):
             ist_now = get_ist_now()
             today_date = ist_now.date()
@@ -1085,6 +1091,20 @@ class LivePaperTrader:
             if time.monotonic() >= next_retry:
                 retry_pending_alerts()
                 next_retry = time.monotonic() + 300
+
+            # Hybrid F1 consumes five-minute opens. Leave the opening seconds
+            # to Growth and fetch all intervening minutes as one repairable batch.
+            held = self.active_positions.get("f1")
+            hybrid = self.growth_options and (not held or held.get("hybrid_165"))
+            boundary = f1_boundary(ist_now)
+            if hybrid:
+                due = boundary + pd.Timedelta(seconds=9)
+                if checked == boundary:
+                    due += pd.Timedelta(minutes=5)
+                wait = (due - pd.Timestamp(ist_now).tz_localize(None)).total_seconds()
+                if wait > 0:
+                    time.sleep(min(wait, 20.0))
+                    continue
 
             # 1. Sync live candles from Angel One SmartAPI
             try:
@@ -1096,10 +1116,13 @@ class LivePaperTrader:
                 print(f"[WARN] Nifty candle sync error: {e}")
                 df_all = pd.read_csv(CANDLE_FILE) if os.path.exists(CANDLE_FILE) else pd.DataFrame()
 
-            time.sleep(2.0)  # Enforce SmartAPI rate limit pause between instruments
+            if not self.growth_options:
+                time.sleep(2.0)
 
             try:
-                if self.smart_api:
+                if self.growth_options:
+                    df_bn = pd.DataFrame()
+                elif self.smart_api:
                     df_bn = sync_and_update_candles(self.smart_api, BANKNIFTY_CANDLE_FILE, "99926009")
                 else:
                     df_bn = pd.read_csv(BANKNIFTY_CANDLE_FILE) if os.path.exists(BANKNIFTY_CANDLE_FILE) else pd.DataFrame()
@@ -1137,7 +1160,7 @@ class LivePaperTrader:
                 day_bn_candles = df_bn[df_bn["timestamp"].dt.date == today_date]
                 bn_spot = float(day_bn_candles["close"].iloc[-1]) if not day_bn_candles.empty else self.get_banknifty_spot_price()
             else:
-                bn_spot = self.get_banknifty_spot_price()
+                bn_spot = None if self.growth_options else self.get_banknifty_spot_price()
 
             # Execute real-time tracking across Options Core + Futures F1
             if config.S1_ENABLED and self.target_strategy in ["all", "options", "s1", "directional"] and not df_bn.empty:
@@ -1158,6 +1181,26 @@ class LivePaperTrader:
                 except Exception as e:
                     print(f"[WARN] Futures F1 live error: {e}")
 
+            if hybrid:
+                # A missing boundary stays outstanding. The strategy cursor,
+                # not a successful HTTP response, confirms catch-up.
+                cursor = load_futures_state().get("last_1m_bar")
+                if cursor and pd.Timestamp(cursor) >= boundary:
+                    checked = boundary
+                    if lagging:
+                        send_telegram_alert(f"F1 paper history caught up through {cursor} IST.",
+                                            alert_key=f"F1-RECOVERED-{boundary}")
+                        lagging = False
+                    print(f"[F1] processed through {cursor}")
+                else:
+                    print(f"[F1] {boundary} still outstanding, cursor {cursor}")
+                    if not lagging and cursor and pd.Timestamp(cursor).date()==today_date and boundary-pd.Timestamp(cursor) >= pd.Timedelta(minutes=10):
+                        lagging = True
+                        send_telegram_alert(f"F1 paper data delayed. Last processed {cursor} IST. Retrying.",
+                                            alert_key=f"F1-LAG-{boundary}")
+                    time.sleep(12)
+                continue
+
             # Align next poll near :05s past the minute so 1m candle closes never drift across boundaries
             wake_now = get_ist_now()
             sleep_secs = (60 - wake_now.second) + 5 - (wake_now.microsecond / 1_000_000.0)
@@ -1177,8 +1220,9 @@ class LivePaperTrader:
             try:
                 print("[EOD] Syncing final candles from Angel One before audit...")
                 sync_and_update_candles(self.smart_api, CANDLE_FILE, "99926000", refresh_overlap=True)
-                time.sleep(1.5)
-                sync_and_update_candles(self.smart_api, BANKNIFTY_CANDLE_FILE, "99926009")
+                if not self.growth_options:
+                    time.sleep(1.5)
+                    sync_and_update_candles(self.smart_api, BANKNIFTY_CANDLE_FILE, "99926009")
                 if config.F1_ENABLED:
                     time.sleep(1.5)
                     df_fut, fut_contract = sync_futures_candles(self.smart_api)
@@ -1191,7 +1235,7 @@ class LivePaperTrader:
         df_bn = pd.read_csv(BANKNIFTY_CANDLE_FILE) if os.path.exists(BANKNIFTY_CANDLE_FILE) else pd.DataFrame()
         today = get_ist_now().date()
         spot = self.get_nifty_spot_price()
-        bn_spot = self.get_banknifty_spot_price()
+        bn_spot = None if self.growth_options else self.get_banknifty_spot_price()
 
         # Reconcile S2 and F1 without forcing overnight exits.
         close_time = get_ist_now()

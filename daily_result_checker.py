@@ -18,6 +18,7 @@ from tabulate import tabulate
 from dotenv import dotenv_values
 import pyotp
 from src.data.smartapi_client import SmartConnect
+from src.data.history_gate import history
 
 from src.features.greeks import black_scholes_price
 from src.strategies.nifty_cond60 import evaluate_strategy_2
@@ -101,13 +102,13 @@ def sync_and_update_candles(
     if last_dt is None:
         from_dt = now - datetime.timedelta(days=lookback_days)
     else:
-        from_dt = last_dt
+        # Re-read the prior decision interval to repair incomplete overlap bars.
+        from_dt = last_dt - datetime.timedelta(minutes=15 if refresh_overlap else 0)
 
     if api and (now - last_dt if last_dt is not None else datetime.timedelta(days=1)) >= datetime.timedelta(minutes=1):
         label = instrument_name or ("BankNIFTY" if symbol_token == "99926009" else "NIFTY 50")
         to_str = now.strftime("%Y-%m-%d %H:%M")
 
-        import time as time_lib
         # Chunk ranges <= 14 days so Angel One SmartAPI returns full 1-min history on cold start
         chunks = []
         cursor = from_dt
@@ -118,26 +119,18 @@ def sync_and_update_candles(
 
         downloaded_parts = []
         print(f"[AUTO-SYNC] Checking Angel One for new {label} candles from {from_dt.strftime('%Y-%m-%d %H:%M')} to {to_str}...")
-        for idx_c, (c_from, c_to) in enumerate(chunks):
-            res = None
-            for attempt in range(2):
-                try:
-                    if idx_c > 0:
-                        time_lib.sleep(0.5)
-                    res = api.getCandleData({
-                        "exchange": exchange,
-                        "symboltoken": str(symbol_token),
-                        "interval": "ONE_MINUTE",
-                        "fromdate": c_from,
-                        "todate": c_to
-                    })
-                    break
-                except Exception as e:
-                    if ("exceeding access rate" in str(e) or "Access denied" in str(e)) and attempt == 0:
-                        time_lib.sleep(2.5)
-                        continue
-                    print(f"[WARN] Auto-sync failed: {e}")
-                    break
+        for c_from, c_to in chunks:
+            try:
+                res = history.read(api.getCandleData, {
+                    "exchange": exchange, "symboltoken": str(symbol_token),
+                    "interval": "ONE_MINUTE", "fromdate": c_from, "todate": c_to
+                }, attempts=3)
+            except Exception as exc:
+                print(f"[WARN] {label} sync deferred ({type(exc).__name__}). Cached through {last_dt}.")
+                return df_existing
+            if not res or not res.get("status"):
+                print(f"[WARN] {label} rejected by feed. Cached through {last_dt}.")
+                return df_existing
             if res and res.get("status") and res.get("data"):
                 downloaded_parts.append(
                     pd.DataFrame(res["data"], columns=["timestamp", "open", "high", "low", "close", "volume"])
@@ -160,7 +153,7 @@ def sync_and_update_candles(
             print(f"[AUTO-SYNC] Successfully updated {local_file}! Total dataset: {len(df_combined)} candles (Latest: {df_combined['timestamp'].max()}).")
             return df_combined
         else:
-            print(f"[AUTO-SYNC] {label} candles are up to date.")
+            print(f"[WARN] {label} returned no candles. Cached through {last_dt}.")
 
     return df_existing
 

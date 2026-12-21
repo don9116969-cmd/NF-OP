@@ -5,6 +5,7 @@ import os
 
 from . import model as gm
 from .feed import Feed,minute,MIN,universe
+from src.data.history_gate import history
 from .paper_depth import ist_now
 from .telegram import describe,report
 from src.utils.market_calendar import get_next_trading_day
@@ -89,6 +90,8 @@ class Engine:
         key = stamp(end)
         self.state["audit"][key] = result
         print("Growth decision",key,result)
+        if result!="awaiting quote":
+            self.store.save(self.state)
 
     def order_exit(self,key,p,reason,ref,now):
         if not p["pending"]:
@@ -202,6 +205,9 @@ class Engine:
                 self.retry[tag] = now+timedelta(seconds=4)
                 if kind=="scan":
                     self.audit(t,"data error")
+                if kind=="scan" and now>=t+2*MIN:
+                    self.notify("expired"+stamp(t),f"{token} signal window missed · {stamp(t)} · history unavailable")
+                    continue
                 if now.second<12:
                     continue
                 self.notify("feed"+kind+token+str(now.date()),f"{kind} {token} · data unavailable ({type(exc).__name__}). Retrying within window.")
@@ -283,7 +289,8 @@ class Engine:
             self.state["health"] = f"{self.heartbeat} IST · "+("WS connected" if self.depth.connected.is_set() else "REST fallback")
             for key in BOOKS:
                 gm.month(self.state[key],day)
-            self.store.save(self.state,False)
+            self.state["history_requests"] = dict(reads=history.calls, throttles=history.throttles)
+            self.store.save(self.state,now.minute%10==0)
         if 0<=minute(now)<375:
             for key,s,p in self.open():
                 try:

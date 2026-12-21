@@ -11,6 +11,7 @@ from src.data.real_option_feed import ensure_scrip_master, SCRIP_MASTER_PATH
 from src.strategies.nifty_cond60 import signals
 from src.utils.market_calendar import get_next_trading_day
 from . import model as gm
+from src.data.history_gate import history
 from .paper_depth import ist_now
 
 MIN = timedelta(minutes=1)
@@ -42,15 +43,18 @@ class Feed:
     def __init__(self,api,depth):
         self.fetch = api.getCandleData
         self.depth = depth
-        self.next_call = 0
+        self.deadline = None
+        self.cache = {}
+        self.nifty_cache = {}
         self.chains = {}
 
     def candles(self, token, start, end, exchange="NFO"):
-        time.sleep(max(0,self.next_call-time.monotonic()))
-        self.next_call = time.monotonic()+.51
+        key = (exchange,token,start,end)
+        if key in self.cache:
+            return self.cache[key]
         payload = dict(exchange=exchange,symboltoken=str(token),interval="ONE_MINUTE",
                        fromdate=start.strftime("%Y-%m-%d %H:%M"),todate=end.strftime("%Y-%m-%d %H:%M"))
-        result = self.fetch(payload)
+        result = history.read(self.fetch,payload,deadline=self.deadline)
         if not result or not result.get("status"):
             raise ConnectionError("candle feed")
         bars = {}
@@ -61,17 +65,36 @@ class Feed:
                 if not all(map(isfinite,(o,h,l,c,v))) or t in bars or not 0<l<=min(o,c)<=max(o,c)<=h or not v>=0:
                     raise ValueError("invalid candle")
                 bars[t] = (o,h,l,c,v)
-        return dict(sorted(bars.items()))
+        ordered = dict(sorted(bars.items()))
+        # Reuse confirmed exact windows across strike retries and both books.
+        # Never memoize a missing final candle.
+        if end in ordered and ordered[end][4]>0 and exchange=="NFO":
+            self.cache = {k:v for k,v in self.cache.items() if k[-1]>=end-MIN}
+            self.cache[key] = ordered
+        return ordered
 
     def nifty(self,end):
+        if end in self.nifty_cache:
+            return self.nifty_cache[end]
         data = self.candles("99926000",end.replace(hour=9,minute=15)-timedelta(days=25),end,"NSE")
         if (end not in data or len(data)<3000 or
                 sum(t.date()==end.date() for t in data)!=minute(end)+1):
             raise ValueError("missing NIFTY history")
         frame = pd.DataFrame([(t,r[3]) for t,r in data.items()],columns=["timestamp","close"])
-        return signals(frame,pd.Timestamp(end+MIN))
+        computed = signals(frame,pd.Timestamp(end+MIN))
+        self.nifty_cache = {end:computed}
+        return computed
 
     def scan(self,end,slot):
+        # Only this serial history worker owns the deadline. Never hold the
+        # live exit monitor while waiting for a retry.
+        self.deadline = time.monotonic() + (end+2*MIN-ist_now()).total_seconds()
+        try:
+            return self._scan(end,slot)
+        finally:
+            self.deadline = None
+
+    def _scan(self,end,slot):
         nifty = slot=="NIFTY"
         m = minute(end)
         if nifty:

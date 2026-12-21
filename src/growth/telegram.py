@@ -47,7 +47,12 @@ def report(state,cmd,day):
                 f"Free ₹{free:,.0f} · premium ₹{value:,.0f} / ₹{gm.capacity(b):,.0f}\n"
                 f"{len(pos)} open · last gross MTM ₹{mtm:+,.2f}")
     if cmd in ("/status","/portfolio","/pnl","/summary"):
-        return overview+"\n"+stats(rows)+"\n"+state.get("health","Starting")+"\n/help"
+        counts = state.get("history_requests",{})
+        recent = sorted(state.get("audit",{}).items())[-1:]
+        last = "".join(f"\nLast scan {t} · {result}" for t,result in recent)
+        return (overview+"\n"+stats(rows)+"\n"+state.get("health","Starting")+
+                f"\nGrowth history · {counts.get('reads',0)} reads · {counts.get('throttles',0)} throttles"
+                +last+"\n/help")
     if cmd=="/positions":
         return "\n\n".join(map(describe,pos)) or "Flat"
     if cmd in ("/weekly","/monthly","/today"):
@@ -124,6 +129,7 @@ class Telegram:
         self.chat = os.environ["TELEGRAM_CHAT_ID"]
         self.url = "https://api.telegram.org/bot"+os.environ["TELEGRAM_BOT_TOKEN"]+"/"
         self.polling = self.delivered = self.replied = False
+        self.confirmed = {}
         self.messages = queue.Queue()
         self.send = self.messages.put
         for target in (self.poll,self.deliver):
@@ -151,6 +157,8 @@ class Telegram:
                             self.delivered = True
                             if cmd and cmd!="/equity":
                                 self.replied = True
+                                if cmd in MENU.split():
+                                    self.confirmed[cmd] = ist_now().isoformat(timespec="seconds")
                             print("Telegram API accepted", "dashboard" if cmd else "notification")
                             break
                     except Exception:
