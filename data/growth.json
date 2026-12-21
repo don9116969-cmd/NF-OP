@@ -32,10 +32,10 @@
   ],
   "audit": {},
   "initial_start": "2026-12-21T12:13:02.367342",
-  "health": "2026-12-21 12:13 IST \u00b7 REST fallback",
+  "health": "2026-12-21 12:17 IST \u00b7 WS connected",
   "telegram": {
     "polling": true,
     "delivered": true,
-    "replied": false
+    "replied": true
   }
 }
