@@ -48,7 +48,8 @@
     "2026-12-21/today",
     "2026-12-21/strategies",
     "2026-12-21/shadow",
-    "2026-12-22am"
+    "2026-12-22am",
+    "2026-12-22pm"
   ],
   "audit": {
     "2026-12-22 09:29": "no qualified setup",
@@ -58,19 +59,25 @@
     "2026-12-22 11:29": "no qualified setup"
   },
   "initial_start": "2026-12-21T12:13:02.367342",
-  "health": "2026-12-22 11:39 IST \u00b7 WS connected \u00b7 WS reads Nifty 44 / Bank 0 / derivatives 0 \u00b7 repairs 152 \u00b7 reconnects 1 \u00b7 FULL errors 0",
+  "health": "2026-12-22 11:40 IST \u00b7 REST fallback \u00b7 WS reads Nifty 0 / Bank 0 / derivatives 0 \u00b7 repairs 0 \u00b7 reconnects 0 \u00b7 FULL errors 0",
   "telegram": {
-    "polling": true,
-    "delivered": true,
-    "replied": true,
-    "commands": {
-      "/status": "2026-12-22T10:34:27",
-      "/positions": "2026-12-22T11:15:40"
-    }
+    "polling": false,
+    "delivered": false,
+    "replied": false,
+    "commands": {}
   },
   "mode": "unified",
   "scan_errors": {},
   "handoff": "2026-12-22",
+  "feed": {
+    "calibrated": 0,
+    "spot_ready": false,
+    "bank_ready": false,
+    "last": {},
+    "reconnects": 0,
+    "full": 0,
+    "errors": 0
+  },
   "f1": {
     "balance": 348776.03,
     "base": 350000.0,
@@ -116,35 +123,12 @@
       "lot_size": 65,
       "cost": 165000.0,
       "stop_stage": "Lock +50",
-      "peak_pts": 195.45,
-      "mark": 25468.3,
-      "asof": "2026-12-22 11:35"
+      "peak_pts": 195.45
     }
   },
   "entry_pause": false,
-  "feed": {
-    "out_of_order": 2504,
-    "discarded": 5256,
-    "spot": 284,
-    "verified": 5,
-    "option": 11771,
-    "ohl_drift": 10,
-    "mismatch": 7,
-    "calibrated": 5,
-    "spot_ready": true,
-    "bank_ready": true,
-    "last": {
-      "spot": "11:37",
-      "option": "11:37"
-    },
-    "reconnects": 1,
-    "repairs": 152,
-    "ws_99926000": 44,
-    "full": 0,
-    "errors": 0
-  },
   "history_requests": {
-    "reads": 146,
-    "throttles": 101
+    "reads": 0,
+    "throttles": 0
   }
 }
