@@ -54,8 +54,10 @@
   "telegram": {
     "polling": true,
     "delivered": true,
-    "replied": false,
-    "commands": {}
+    "replied": true,
+    "commands": {
+      "/status": "2026-12-22T09:40:41"
+    }
   },
   "mode": "unified",
   "scan_errors": {},
