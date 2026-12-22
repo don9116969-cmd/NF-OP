@@ -87,7 +87,7 @@
   },
   "mode": "unified",
   "scan_errors": {
-    "2026-12-22 15:14": "HistoryThrottle"
+    "2026-12-22 15:14": "TimeoutError"
   },
   "handoff": "2026-12-22",
   "feed": {
