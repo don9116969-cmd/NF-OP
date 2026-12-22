@@ -68,7 +68,7 @@
   "f1": {
     "balance": 348776.03,
     "base": 350000.0,
-    "cursor": "2026-12-22T10:10:00",
+    "cursor": "2026-12-22T10:15:00",
     "history": [
       {
         "exit": "2026-12-11",
@@ -105,14 +105,14 @@
       "symbol": "NIFTY29DEC26FUT",
       "direction": "SHORT",
       "entry_p": 25627.6,
-      "sl_p": 25684.457447598208,
+      "sl_p": 25532.8,
       "lots": 1,
       "lot_size": 65,
       "cost": 165000.0,
-      "stop_stage": "ATR",
+      "stop_stage": "Lock +50",
       "peak_pts": 168.2,
-      "mark": 25486.0,
-      "asof": "2026-12-22 10:10"
+      "mark": 25488.0,
+      "asof": "2026-12-22 10:15"
     }
   },
   "entry_pause": false,
