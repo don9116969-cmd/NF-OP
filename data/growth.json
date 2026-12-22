@@ -62,7 +62,7 @@
   "health": "2026-12-22 11:40 IST \u00b7 REST fallback \u00b7 WS reads Nifty 0 / Bank 0 / derivatives 0 \u00b7 repairs 0 \u00b7 reconnects 0 \u00b7 FULL errors 0",
   "telegram": {
     "polling": false,
-    "delivered": false,
+    "delivered": true,
     "replied": false,
     "commands": {}
   },
