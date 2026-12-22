@@ -13,7 +13,7 @@
     "sl_p": 25684.457447598208,
     "init_risk": 101.6074475982111,
     "stop_stage": "ATR",
-    "peak_pts": 116.85,
+    "peak_pts": 133.55,
     "be_armed": false,
     "be_trigger_p": 25379.585104803577,
     "atr_entry": 50.80372379910555,
